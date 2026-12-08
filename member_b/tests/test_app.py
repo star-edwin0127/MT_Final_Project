@@ -18,9 +18,9 @@ from member_b.recognition import FoodRecognizer
 
 APP = Path(__file__).resolve().parents[1] / "food_recognition.py"
 FOODS = [
-    {"name": "Egg", "estimated_grams": 60},
-    {"name": "Pork", "estimated_grams": 100},
-    {"name": "Chicken", "estimated_grams": 200},
+    {"name": "Egg", "name_zh": "蛋", "estimated_grams": 60},
+    {"name": "Pork", "name_zh": "豬肉", "estimated_grams": 100},
+    {"name": "Chicken", "name_zh": "雞肉", "estimated_grams": 200},
 ]
 
 
@@ -119,6 +119,9 @@ def test_manual_total_and_reconfirmation():
     ])
     meal = confirm(app)
     assert meal["total_grams"] == 360 and meal["unit"] == "g"
+    assert [row["name"] for row in meal["dishes"]] == ["蛋", "豬肉", "雞肉"]
+    assert [row["display_name"] for row in meal["dishes"]] == ["Egg", "Pork", "Chicken"]
+    assert any(item.value == "Egg — 60 g" for item in app.text)
     assert all(row["weight_source"] == "user_entered" for row in meal["dishes"])
     assert app.metric[0].value == "360 g"
     assert len(app.get("download_button")) == 2
@@ -156,7 +159,7 @@ def test_add_delete_keeps_stable_weight_origin(monkeypatch, picture):
     app.button(key="analyze").click().run()
     edit(app, {1: {"Grams": 150}}, added=[{"Food": "Bread", "Grams": 40}], deleted=[0])
     meal = confirm(app)
-    assert [row["name"] for row in meal["dishes"]] == ["Pork", "Chicken", "Bread"]
+    assert [row["name"] for row in meal["dishes"]] == ["豬肉", "雞肉", "麵包"]
     assert [row["weight_source"] for row in meal["dishes"]] == ["user_entered", "ai_estimate", "user_entered"]
     assert meal["total_grams"] == 390
 
@@ -217,7 +220,9 @@ def test_invalid_photo_and_api_failure_allow_manual_entry(monkeypatch, picture):
     assert not app.exception and app.session_state.result["error_code"] == "timeout"
     assert not app.get("download_button")
     edit(app, {0: {"Food": "Bread", "Grams": 80}})
-    assert confirm(app)["dishes"] == [{"name": "Bread", "grams": 80, "weight_source": "user_entered"}]
+    assert confirm(app)["dishes"] == [{
+        "name": "麵包", "display_name": "Bread", "grams": 80, "weight_source": "user_entered",
+    }]
 
 
 @pytest.mark.parametrize("food", [False, True])
@@ -236,7 +241,9 @@ def test_canonical_ingredient_is_shown_and_mixed_dish_cannot_export():
     app.radio(key="input_mode").set_value("Manual").run()
     edit(app, {0: {"Food": "Grilled chicken", "Grams": 100}})
     meal = confirm(app)
-    assert meal["dishes"] == [{"name": "Chicken", "grams": 100, "weight_source": "user_entered"}]
+    assert meal["dishes"] == [{
+        "name": "雞肉", "display_name": "Chicken", "grams": 100, "weight_source": "user_entered",
+    }]
     assert any(item.value == "Chicken — 100 g" for item in app.text)
     edit(app, {0: {"Food": "Chicken fried rice"}})
     assert not app.metric and not app.get("download_button")
@@ -244,3 +251,54 @@ def test_canonical_ingredient_is_shown_and_mixed_dish_cannot_export():
     assert not app.exception and app.error
     assert "mixed dish" in app.error[0].value
     assert not app.metric and not app.get("download_button")
+
+
+def test_bilingual_ai_summary_and_stale_mapping_review(monkeypatch, picture):
+    calls = provider(monkeypatch)
+    app = upload(start(), picture())
+    app.button(key="analyze").click().run()
+    meal = confirm(app)
+    assert [row["name"] for row in meal["dishes"]] == ["蛋", "豬肉", "雞肉"]
+    assert [row["display_name"] for row in meal["dishes"]] == ["Egg", "Pork", "Chicken"]
+    assert app.metric[0].value == "360 g"
+    assert all("database_name" not in row for row in meal["dishes"])
+    assert [item.value for item in app.text] == ["Egg — 60 g", "Pork — 100 g", "Chicken — 200 g"]
+
+    chosen_entry = "雞蛋（測試資料庫項目）"
+    edit(app, {0: {"Database": chosen_entry}})
+    assert not app.get("download_button")
+    assert confirm(app)["dishes"][0]["database_name"] == chosen_entry
+    edit(app, {0: {"Food": "Pork"}})
+    assert not app.get("download_button") and not app.metric
+    assert app.data_editor[0].value.iloc[0]["Chinese"] == "豬肉"
+    assert app.data_editor[0].value.iloc[0]["Database"] == ""
+    meal = confirm(app)
+    assert meal["dishes"][0]["name"] == "豬肉"
+    assert "database_name" not in meal["dishes"][0]
+
+    # 未知英文名稱不能沿用前一項食材的中文或資料庫選擇。
+    edit(app, {0: {"Food": "Amaranth seeds"}})
+    assert app.data_editor[0].value.iloc[0]["Chinese"] == ""
+    app.button(key="confirm").click().run()
+    assert not app.exception and app.error and not app.get("download_button")
+    edit(app, {0: {"Chinese": "莧籽"}})
+    meal = confirm(app)
+    assert meal["dishes"][0]["name"] == "莧籽"
+    assert meal["dishes"][0]["display_name"].lower() == "amaranth seeds"
+    assert len(calls) == 1
+
+
+def test_new_row_preserves_explicit_chinese_and_database_name():
+    app = start()
+    app.radio(key="input_mode").set_value("Manual").run()
+    chosen_entry = "莧籽（測試資料庫項目）"
+    edit(app, {0: {
+        "Food": "Amaranth seeds", "Chinese": "莧籽", "Database": chosen_entry, "Grams": 80,
+    }})
+    assert app.data_editor[0].value.iloc[0]["Chinese"] == "莧籽"
+    assert app.data_editor[0].value.iloc[0]["Database"] == chosen_entry
+    meal = confirm(app)
+    assert meal["dishes"][0] == {
+        "name": "莧籽", "display_name": "Amaranth seeds", "database_name": chosen_entry,
+        "grams": 80, "weight_source": "user_entered",
+    }
