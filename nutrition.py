@@ -211,3 +211,21 @@ def build_meal_data(items: list, allow_partial: bool = False) -> dict:
         "has_estimated_portion": any(d["grams_estimated"] for d in meal["dishes"]),
         "detail": meal,
     }
+
+
+# =============================================================================
+# 串接組員 B（member_b/food_recognition.py）
+# =============================================================================
+def build_meal_data_from_b(b_data: Any, allow_partial: bool = False) -> dict:
+    """
+    直接吃 B 確認後的輸出，回傳 D 要的 meal_data。支援兩種 B 的匯出：
+      to_dietary_meal_data(...) -> {"dishes": [{"name","grams","weight_source",...}], "total_grams": ...}
+      to_nutrition_input(...)   -> [{"name","grams",...}, ...]
+    額外欄位 ai_estimated_weight=True 代表至少一項重量是 AI 粗估（非使用者秤重/自填）。
+    【待：影像辨識組員】B 的 integration.py 實際欄位名稱若不是 name/grams，改這裡即可
+    """
+    items = b_data.get("dishes", []) if isinstance(b_data, dict) else list(b_data or [])
+    meal = build_meal_data(items, allow_partial=allow_partial)
+    meal["ai_estimated_weight"] = any(
+        isinstance(i, dict) and i.get("weight_source") == "ai_estimate" for i in items)
+    return meal
