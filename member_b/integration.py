@@ -2,8 +2,8 @@
 
 This module does not estimate weights, nutrition, or medical advice. Every
 exported dish must have a reviewed numeric weight and its source. Call
-``confirm_dishes`` only after the user has reviewed the editable food list;
-both export functions require that confirmation marker.
+``build_meal`` is the simple entry point for reviewed food rows. The separate
+confirmation and export functions remain available for existing integrations.
 """
 
 from __future__ import annotations
@@ -34,24 +34,24 @@ def _text(
 ) -> str | None:
     if _is_blank(value):
         if required:
-            raise ValueError(f"第 {row_number} 道菜需要填寫菜名。")
+            raise ValueError(f"Food {row_number}: enter a food name.")
         return None
     if not isinstance(value, str):
-        raise ValueError(f"第 {row_number} 道菜的{label}必須是文字。")
+        raise ValueError(f"Food {row_number}: {label} must be text.")
     # Collapse pasted line breaks/tabs into readable spaces, while rejecting
     # non-printing controls that could make the confirmed/exported name differ.
     normalized = " ".join(value.split())
     if any(unicodedata.category(char) in {"Cc", "Cf"} for char in normalized):
-        raise ValueError(f"第 {row_number} 道菜的{label}含有無法顯示的字元。")
+        raise ValueError(f"Food {row_number}: {label} contains unsupported control characters.")
     if len(normalized) > limit:
-        raise ValueError(f"第 {row_number} 道菜的{label}不能超過 {limit} 個字元。")
+        raise ValueError(f"Food {row_number}: {label} must be at most {limit} characters.")
     return normalized
 
 
 def _grams(value: object, *, row_number: int) -> int | float:
     if _is_blank(value):
-        raise ValueError(f"第 {row_number} 道菜尚未填寫公克數，請補上重量後再確認。")
-    message = f"第 {row_number} 道菜的公克數必須是大於 0 的有限數字。"
+        raise ValueError(f"Food {row_number}: enter a weight in grams before confirming.")
+    message = f"Food {row_number}: grams must be a positive, finite number."
     # bool is a Python integer subclass, but is never a user-provided weight.
     # Numeric strings must be parsed by the UI so text such as '150kg' cannot
     # accidentally be treated as grams at this integration boundary.
@@ -75,7 +75,7 @@ def _grams(value: object, *, row_number: int) -> int | float:
 
 def _total_grams(dishes: list[dict]) -> int | float:
     """Add decimal representations exactly, then return a finite JSON number."""
-    message = "總公克數超過可輸出的有限數值範圍，請檢查各道菜的重量。"
+    message = "Total grams exceeds the supported finite numeric range. Check each food's weight."
     try:
         values = [Decimal(str(dish["grams"])) for dish in dishes]
         # Cover both the largest integer part and the smallest decimal place.
@@ -115,32 +115,32 @@ def confirm_dishes(rows: list[dict], *, source: str = "manual") -> list[dict]:
     retain its original editor text separately for later editing.
     """
     if not isinstance(source, str) or source not in ALLOWED_SOURCES:
-        raise ValueError("source 必須是 manual 或 ai_confirmed。")
+        raise ValueError("source must be 'manual' or 'ai_confirmed'.")
     if not isinstance(rows, list):
-        raise ValueError("菜色資料必須是清單。")
+        raise ValueError("Food data must be a list.")
 
     confirmed: list[dict] = []
     for row_number, row in enumerate(rows, start=1):
         if not isinstance(row, dict):
-            raise ValueError(f"第 {row_number} 道菜的資料必須是物件。")
+            raise ValueError(f"Food {row_number}: each row must be a dictionary.")
         if all(
             _is_blank(value) for key, value in row.items()
             if key not in {"source", "weight_source"}
         ):
             continue
         name = _text(
-            row.get("name"), label="菜名", row_number=row_number,
+            row.get("name"), label="name", row_number=row_number,
             limit=MAX_NAME_LENGTH, required=True,
         )
         portion = _text(
-            row.get("portion"), label="份量", row_number=row_number,
+            row.get("portion"), label="portion", row_number=row_number,
             limit=MAX_PORTION_LENGTH, required=False,
         )
         grams = _grams(row.get("grams"), row_number=row_number)
         weight_source = row.get("weight_source", "user_entered")
         if not isinstance(weight_source, str) or weight_source not in ALLOWED_WEIGHT_SOURCES:
             raise ValueError(
-                f"第 {row_number} 道菜的 weight_source 必須是 ai_estimate 或 user_entered。"
+                f"Food {row_number}: weight_source must be 'ai_estimate' or 'user_entered'."
             )
 
         dish = {
@@ -159,7 +159,7 @@ def confirm_dishes(rows: list[dict], *, source: str = "manual") -> list[dict]:
         confirmed.append(dish)
 
     if not confirmed:
-        raise ValueError("請至少確認一道有菜名的餐點。")
+        raise ValueError("Enter at least one food with a name and weight.")
     # Reject overflowing totals while the UI is still handling confirmation
     # errors, rather than allowing a later download step to fail unexpectedly.
     _total_grams(confirmed)
@@ -168,14 +168,14 @@ def confirm_dishes(rows: list[dict], *, source: str = "manual") -> list[dict]:
 
 def _verified_dishes(confirmed_dishes: list[dict]) -> list[dict]:
     if not isinstance(confirmed_dishes, list) or not confirmed_dishes:
-        raise ValueError("請先確認至少一道菜色，再匯出資料。")
+        raise ValueError("Confirm at least one food before exporting.")
     sources = []
     for row_number, row in enumerate(confirmed_dishes, start=1):
         if not isinstance(row, dict) or row.get("confirmed") is not True:
-            raise ValueError(f"第 {row_number} 道菜尚未經過使用者確認。")
+            raise ValueError(f"Food {row_number} has not been confirmed by the user.")
         source = row.get("source", "manual")
         if not isinstance(source, str) or source not in ALLOWED_SOURCES:
-            raise ValueError(f"第 {row_number} 道菜的 source 必須是 manual 或 ai_confirmed。")
+            raise ValueError(f"Food {row_number}: source must be 'manual' or 'ai_confirmed'.")
         sources.append(source)
     # Revalidate even previously confirmed data: callers can edit mutable dicts
     # after confirmation. Preserve per-dish provenance while doing so.
@@ -212,3 +212,14 @@ def to_nutrition_input(confirmed_dishes: list[dict]) -> list[dict]:
         {"name": row["name"], "grams": row["grams"]}
         for row in _verified_dishes(confirmed_dishes)
     ]
+
+
+def build_meal(foods: list[dict], *, source: str = "manual") -> dict:
+    """Return the final meal dictionary from food rows the user has reviewed.
+
+    Each row needs ``name`` and numeric ``grams``. Keep ``weight_source`` as
+    ``ai_estimate`` when using an AI weight; the default is ``user_entered``.
+    Call after the user approves the names and weights. Invalid or incomplete
+    rows raise ``ValueError`` with an English message.
+    """
+    return to_dietary_meal_data(confirm_dishes(foods, source=source))

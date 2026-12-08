@@ -43,12 +43,12 @@ def _validated_crop(crop: tuple[float, float, float, float] | None) -> tuple[flo
     if crop is None:
         return None
     if not isinstance(crop, (tuple, list)) or len(crop) != 4:
-        raise ImageValidationError("裁切範圍需要左、上、右、下四個比例。")
+        raise ImageValidationError("Crop requires four values: left, top, right, and bottom.")
     if any(isinstance(v, bool) or not isinstance(v, Real) or not math.isfinite(v) for v in crop):
-        raise ImageValidationError("裁切比例必須是 0 到 1 之間的數字。")
+        raise ImageValidationError("Crop values must be numbers between 0 and 1.")
     left, top, right, bottom = (float(v) for v in crop)
     if not (0 <= left < right <= 1 and 0 <= top < bottom <= 1):
-        raise ImageValidationError("裁切範圍無效，請保留有寬度和高度的餐點區域。")
+        raise ImageValidationError("Invalid crop. Keep a region with both width and height.")
     return left, top, right, bottom
 
 
@@ -60,33 +60,33 @@ def _decode_rgb(data: bytes) -> tuple[np.ndarray, tuple[int, int], list[str]]:
             warnings.simplefilter("error", Image.DecompressionBombWarning)
             with Image.open(io.BytesIO(data)) as source:
                 if source.format not in SUPPORTED_FORMATS:
-                    raise ImageValidationError("請上傳 JPG、PNG 或 WebP 格式的照片。")
+                    raise ImageValidationError("Upload a JPG, PNG, or WebP photo.")
                 original_size = source.size
                 if source.width * source.height > MAX_PIXELS:
-                    raise ImageValidationError("照片解析度超過 2,000 萬像素，請先縮小圖片。")
+                    raise ImageValidationError("This photo exceeds 20 million pixels. Resize it before uploading.")
                 if min(source.size) < MIN_DIMENSION:
-                    raise ImageValidationError("照片尺寸太小，請重新拍攝較清楚的照片。")
+                    raise ImageValidationError("The photo is too small. Take a larger, clearer photo.")
                 if getattr(source, "n_frames", 1) != 1:
-                    raise ImageValidationError("請上傳單張照片，不支援動態圖片。")
+                    raise ImageValidationError("Upload a single photo. Animated images are not supported.")
                 orientation = source.getexif().get(274, 1)
                 source.load()  # Detect corrupt/truncated data before using pixels.
                 oriented = ImageOps.exif_transpose(source)
                 if orientation not in (None, 1):
-                    adjustments.append("依照片方向自動轉正")
+                    adjustments.append("Applied the photo orientation")
                 if "A" in oriented.getbands() or "transparency" in oriented.info:
                     rgba = oriented.convert("RGBA")
                     background = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
                     rgb_image = Image.alpha_composite(background, rgba).convert("RGB")
-                    adjustments.append("透明背景轉為白色")
+                    adjustments.append("Replaced the transparent background with white")
                 else:
                     rgb_image = oriented.convert("RGB")
                 return np.array(rgb_image), original_size, adjustments
     except ImageValidationError:
         raise
     except (Image.DecompressionBombError, Image.DecompressionBombWarning):
-        raise ImageValidationError("照片解析度過大，請先縮小圖片。") from None
+        raise ImageValidationError("The photo resolution is too large. Resize it before uploading.") from None
     except (UnidentifiedImageError, OSError, ValueError, SyntaxError):
-        raise ImageValidationError("無法讀取這張照片，請重新拍攝或改用 JPG、PNG、WebP。") from None
+        raise ImageValidationError("This photo could not be read. Retake it or upload a JPG, PNG, or WebP file.") from None
 
 
 def _transform_pixels(
@@ -104,22 +104,22 @@ def _transform_pixels(
     }
     if rotation:
         pixels = cv2.rotate(pixels, rotations[rotation])
-        adjustments.append(f"順時針旋轉 {rotation} 度")
+        adjustments.append(f"Rotated {rotation} degrees clockwise")
     if crop is not None:
         height, width = pixels.shape[:2]
         left, top, right, bottom = crop
         x0, y0 = round(left * width), round(top * height)
         x1, y1 = round(right * width), round(bottom * height)
         if min(x1 - x0, y1 - y0) < MIN_DIMENSION:
-            raise ImageValidationError("裁切區域太小，請保留完整餐點。")
+            raise ImageValidationError("The crop is too small. Keep the full food portion in view.")
         pixels = pixels[y0:y1, x0:x1]
-        adjustments.append("依指定範圍裁切")
+        adjustments.append("Applied the selected crop")
     height, width = pixels.shape[:2]
     if max(height, width) > max_dimension:
         scale = max_dimension / max(height, width)
         target = (max(1, round(width * scale)), max(1, round(height * scale)))
         pixels = cv2.resize(pixels, target, interpolation=cv2.INTER_AREA)
-        adjustments.append(f"等比例縮圖至最長邊 {max_dimension} 像素")
+        adjustments.append(f"Resized proportionally to a maximum edge of {max_dimension} pixels")
     return pixels, adjustments
 
 
@@ -130,13 +130,13 @@ def _quality_warnings(pixels: np.ndarray) -> list[str]:
     brightness = float(gray.mean())
     blur_score = float(cv2.Laplacian(gray, cv2.CV_64F).var())
     if brightness < 45:
-        tips.append("照片可能偏暗，建議在光線充足的地方拍攝。")
+        tips.append("The photo may be too dark. Try taking it in better light.")
     elif brightness > 235:
-        tips.append("照片可能過亮，請確認食物細節仍看得清楚。")
+        tips.append("The photo may be too bright. Check that food details are still visible.")
     if blur_score < 25:
-        tips.append("照片的細節可能不足或偏模糊，請確認餐點對焦清楚。")
+        tips.append("The photo may be blurry or lack detail. Check that the food is in focus.")
     if min(pixels.shape[:2]) < 160:
-        tips.append("照片較小，重新拍攝可能有助於辨識。")
+        tips.append("The photo is small. A larger photo may improve recognition.")
     return tips
 
 
@@ -152,7 +152,7 @@ def _encode_jpeg(pixels: np.ndarray) -> bytes:
     bgr_pixels = cv2.cvtColor(pixels, cv2.COLOR_RGB2BGR)
     ok, encoded = cv2.imencode(".jpg", bgr_pixels, [cv2.IMWRITE_JPEG_QUALITY, 88])
     if not ok:
-        raise ImageValidationError("照片處理失敗，請換一張照片再試。")
+        raise ImageValidationError("Photo processing failed. Try another photo.")
     return encoded.tobytes()
 
 
@@ -173,16 +173,16 @@ def prepare_image(
     to disk. Invalid data/settings raise user-safe ImageValidationError.
     """
     if not isinstance(data, (bytes, bytearray, memoryview)) or not data:
-        raise ImageValidationError("請先拍照或上傳一張照片。")
+        raise ImageValidationError("Take or upload a photo first.")
     byte_count = data.nbytes if isinstance(data, memoryview) else len(data)
     if byte_count > MAX_INPUT_BYTES:
-        raise ImageValidationError("照片超過 10 MB，請先縮小檔案後再上傳。")
+        raise ImageValidationError("The photo exceeds 10 MB. Reduce its file size before uploading.")
     if isinstance(max_dimension, bool) or not isinstance(max_dimension, int) or not 128 <= max_dimension <= 4096:
-        raise ImageValidationError("圖片最長邊設定必須介於 128 到 4096 像素。")
+        raise ImageValidationError("The maximum edge must be between 128 and 4096 pixels.")
     if isinstance(rotation, bool) or not isinstance(rotation, int) or rotation not in (0, 90, 180, 270):
-        raise ImageValidationError("旋轉角度必須為 0、90、180 或 270 度。")
+        raise ImageValidationError("Rotation must be 0, 90, 180, or 270 degrees.")
     if not isinstance(enhance_brightness, bool):
-        raise ImageValidationError("亮度調整設定必須是開啟或關閉。")
+        raise ImageValidationError("Brightness adjustment must be on or off.")
     crop = _validated_crop(crop)
     pixels, original_size, adjustments = _decode_rgb(bytes(data))
 
@@ -192,15 +192,15 @@ def prepare_image(
         image_warnings = _quality_warnings(pixels)
         if enhance_brightness:
             pixels = _adjust_brightness(pixels)
-            adjustments.append("OpenCV 亮度與局部對比調整")
+            adjustments.append("Adjusted brightness and local contrast with OpenCV")
         jpeg_bytes = _encode_jpeg(pixels)
     except ImageValidationError:
         raise
     except (cv2.error, ValueError, OverflowError):
-        raise ImageValidationError("照片處理失敗，請換一張照片再試。") from None
+        raise ImageValidationError("Photo processing failed. Try another photo.") from None
 
     height, width = pixels.shape[:2]
-    adjustments.append("轉成 JPEG 並移除照片中繼資料")
+    adjustments.append("Converted to JPEG and removed photo metadata")
     return PreparedImage(
         jpeg_bytes=jpeg_bytes,
         width=width,

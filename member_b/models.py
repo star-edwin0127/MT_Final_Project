@@ -12,9 +12,9 @@ class DishCandidate(BaseModel):
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    name: str = Field(min_length=1, max_length=80)
-    alternatives: list[str] = Field(default_factory=list, max_length=5)
-    visual_notes: str = Field(default="", max_length=300)
+    name: str = Field(min_length=1, max_length=80, description="A short English name for the visible food.")
+    alternatives: list[str] = Field(default_factory=list, max_length=5, description="Alternative English food names when identification is uncertain.")
+    visual_notes: str = Field(default="", max_length=300, description="Visible evidence described briefly in English.")
     estimated_grams: float | None = Field(
         default=None,
         strict=True,
@@ -63,4 +63,4 @@ class VisionResponse(BaseModel):
     image_is_food: bool
     can_identify: bool
     dishes: list[DishCandidate] = Field(max_length=20)
-    message: str = Field(max_length=300)
+    message: str = Field(max_length=300, description="One short English sentence about photo clarity.")

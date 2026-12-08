@@ -21,9 +21,9 @@ from member_b.recognition import FoodRecognizer
 
 def main() -> int:
     """Read a local image, recognize it once, and return a useful process status."""
-    parser = argparse.ArgumentParser(description="辨識一張餐點照片，輸出尚待確認的菜名候選。")
-    parser.add_argument("image", type=Path, help="JPG、PNG 或 WebP 餐點照片")
-    parser.add_argument("--model", default=None, help="覆寫 GEMINI_VISION_MODEL")
+    parser = argparse.ArgumentParser(description="Recognize one meal photo and return unconfirmed food candidates.")
+    parser.add_argument("image", type=Path, help="A JPG, PNG or WebP meal photo")
+    parser.add_argument("--model", default=None, help="Override GEMINI_VISION_MODEL")
     args = parser.parse_args()
 
     load_dotenv(Path(__file__).with_name(".env"), override=False)
@@ -34,7 +34,7 @@ def main() -> int:
             image_bytes = image_file.read(10 * 1024 * 1024 + 1)
         prepared = prepare_image(image_bytes)
     except OSError:
-        print("無法開啟照片，請確認檔案路徑與讀取權限。")
+        print("Cannot open the photo. Check the file path and read permissions.")
         return 2
     except ImageValidationError as error:
         print(str(error))
