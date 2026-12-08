@@ -17,6 +17,7 @@ from member_b.integration import (
     MAX_PORTION_LENGTH,
     build_meal,
     confirm_dishes,
+    ingredient_labels,
     normalize_ingredient_name,
     to_dietary_meal_data,
     to_nutrition_input,
@@ -33,9 +34,9 @@ def test_confirm_normalizes_editor_data_without_mutating_it():
     ]
     original = copy.deepcopy(rows)
     assert confirm_dishes(rows, source="ai_confirmed") == [
-        {"name": "Chicken", "portion": "120 g", "grams": 120,
+        {"name": "雞肉", "display_name": "Chicken", "portion": "120 g", "grams": 120,
          "weight_source": "ai_estimate", "source": "ai_confirmed", "confirmed": True},
-        {"name": "Rice", "grams": 150, "weight_source": "user_entered",
+        {"name": "米飯", "display_name": "Rice", "grams": 150, "weight_source": "user_entered",
          "source": "ai_confirmed", "confirmed": True},
     ]
     assert rows == original
@@ -71,6 +72,88 @@ def test_unknown_ingredient_names_are_not_guessed_or_stripped(name):
     assert normalize_ingredient_name(name) == name
 
 
+@pytest.mark.parametrize("name,kwargs,chinese,english", [
+    ("Egg", {}, "蛋", "Egg"),
+    ("Scrambled eggs", {"name_zh": "雞蛋"}, "蛋", "Egg"),
+    ("雞蛋", {}, "蛋", "Egg"),
+    ("蛋", {"display_name": "boiled eggs"}, "蛋", "Egg"),
+    ("Grilled chicken breast", {}, "雞胸肉", "Chicken breast"),
+    ("Brown rice", {}, "糙米飯", "Brown rice"),
+    ("Fish", {"name_zh": "魚"}, "魚肉", "Fish"),
+    ("紅蘿蔔", {"display_name": "Carrot"}, "胡蘿蔔", "Carrot"),
+    ("Amaranth seeds", {"name_zh": "莧籽"}, "莧籽", "Amaranth seeds"),
+    ("生糙米", {"display_name": "Raw brown rice"}, "生糙米", "Raw brown rice"),
+])
+def test_bilingual_labels_are_idempotent_and_preserve_specificity(name, kwargs, chinese, english):
+    labels = ingredient_labels(name, **kwargs)
+    assert labels == {"name": chinese, "display_name": english}
+    assert ingredient_labels(**labels) == labels
+
+
+@pytest.mark.parametrize("name,kwargs", [
+    ("Amaranth seeds", {}),
+    ("Amaranth seeds", {"name_zh": "Amaranth seeds"}),
+    ("莧籽", {}),
+    ("莧籽", {"display_name": "莧籽"}),
+])
+def test_unknown_labels_require_an_explicit_real_translation(name, kwargs):
+    with pytest.raises(ValueError) as error:
+        ingredient_labels(name, **kwargs)
+    assert str(error.value).isascii()
+
+
+@pytest.mark.parametrize("name,kwargs", [
+    ("Egg", {"name_zh": "豬肉"}),
+    ("蛋", {"display_name": "Pork"}),
+    ("Chicken", {"display_name": "Egg", "name_zh": "雞肉"}),
+    ("Amaranth seeds", {"name_zh": "蛋"}),
+    ("莧籽", {"display_name": "Egg"}),
+])
+def test_conflicting_known_labels_are_not_silently_reused(name, kwargs):
+    with pytest.raises(ValueError, match="conflict"):
+        ingredient_labels(name, **kwargs)
+
+
+def test_bilingual_export_preserves_only_explicit_catalog_selection_without_mutation():
+    foods = [
+        {"name": "Egg", "grams": 60, "database_name": "雞蛋(全蛋)", "weight_source": "ai_estimate"},
+        {"name": "莧籽", "display_name": "Amaranth seeds", "grams": 20},
+    ]
+    original = copy.deepcopy(foods)
+    confirmed = confirm_dishes(foods, source="ai_confirmed")
+    before_export = copy.deepcopy(confirmed)
+    meal = to_dietary_meal_data(confirmed)
+    assert meal["dishes"] == [
+        {"name": "蛋", "display_name": "Egg", "grams": 60,
+         "weight_source": "ai_estimate", "database_name": "雞蛋(全蛋)"},
+        {"name": "莧籽", "display_name": "Amaranth seeds", "grams": 20, "weight_source": "user_entered"},
+    ]
+    assert to_nutrition_input(confirmed) == meal["dishes"]
+    assert build_meal(meal["dishes"], source="ai_confirmed") == meal
+    assert meal["total_grams"] == 80
+    assert foods == original and confirmed == before_export
+
+
+@pytest.mark.parametrize("database_name", [False, 123, [], "Egg", "蛋\x00", "蛋" * (MAX_NAME_LENGTH + 1)])
+def test_database_name_must_be_explicit_chinese_text(database_name):
+    with pytest.raises(ValueError, match="database_name"):
+        build_meal([{"name": "Egg", "grams": 60, "database_name": database_name}])
+
+
+@pytest.mark.parametrize("adapter", [to_dietary_meal_data, to_nutrition_input])
+def test_stale_display_name_is_rechecked_before_export(adapter):
+    confirmed = confirm_dishes([{"name": "Egg", "grams": 60}])
+    confirmed[0]["display_name"] = "Pork"
+    with pytest.raises(ValueError, match="conflict"):
+        adapter(confirmed)
+
+
+@pytest.mark.parametrize("name", ["蛋炒飯", "咖哩雞", "沙拉"])
+def test_chinese_mixed_dish_cannot_bypass_ingredient_guard(name):
+    with pytest.raises(ValueError, match="mixed dish"):
+        build_meal([{"name": name, "display_name": "Mixed meal", "grams": 300}])
+
+
 @pytest.mark.parametrize("name", [
     "Egg fried rice", "Chicken fried rice", "Chicken curry", "Chicken rice",
     "tomato-and-egg dish", "Tomato & eggs", "Salad", "Sandwich", "Pizza",
@@ -90,15 +173,12 @@ def test_ingredient_normalization_preserves_grams_total_and_provenance():
     confirmed = confirm_dishes(foods, source="ai_confirmed")
     meal = to_dietary_meal_data(confirmed)
     assert meal["dishes"] == [
-        {"name": "Egg", "grams": 60, "weight_source": "ai_estimate"},
-        {"name": "Pork", "grams": 100, "weight_source": "user_entered"},
-        {"name": "Chicken", "grams": 200, "weight_source": "ai_estimate"},
+        {"name": "蛋", "display_name": "Egg", "grams": 60, "weight_source": "ai_estimate"},
+        {"name": "豬肉", "display_name": "Pork", "grams": 100, "weight_source": "user_entered"},
+        {"name": "雞肉", "display_name": "Chicken", "grams": 200, "weight_source": "ai_estimate"},
     ]
     assert meal["total_grams"] == 360
-    assert to_nutrition_input(confirmed) == [
-        {"name": "Egg", "grams": 60}, {"name": "Pork", "grams": 100},
-        {"name": "Chicken", "grams": 200},
-    ]
+    assert to_nutrition_input(confirmed) == meal["dishes"]
     assert foods == original
 
 
@@ -180,8 +260,8 @@ def test_explicit_weight_is_authoritative_and_consistent_in_both_exports():
     assert confirmed[0]["grams"] == 150
     assert to_dietary_meal_data(confirmed) == {
         "dishes": [
-            {"name": "Rice", "grams": 150, "weight_source": "user_entered", "portion": "150 g"},
-            {"name": "Vegetables", "grams": 85.5, "weight_source": "user_entered"},
+            {"name": "米飯", "display_name": "Rice", "grams": 150, "weight_source": "user_entered", "portion": "150 g"},
+            {"name": "蔬菜", "display_name": "Vegetables", "grams": 85.5, "weight_source": "user_entered"},
         ],
         "total_grams": 235.5,
         "unit": "g",
@@ -189,7 +269,8 @@ def test_explicit_weight_is_authoritative_and_consistent_in_both_exports():
         "confirmed": True,
     }
     assert to_nutrition_input(confirmed) == [
-        {"name": "Rice", "grams": 150}, {"name": "Vegetables", "grams": 85.5},
+        {"name": "米飯", "display_name": "Rice", "grams": 150, "weight_source": "user_entered"},
+        {"name": "蔬菜", "display_name": "Vegetables", "grams": 85.5, "weight_source": "user_entered"},
     ]
 
 
@@ -202,18 +283,16 @@ def test_requested_egg_pork_chicken_example_totals_360_grams():
     meal = to_dietary_meal_data(confirmed)
     assert meal == {
         "dishes": [
-            {"name": "Egg", "grams": 60, "weight_source": "ai_estimate"},
-            {"name": "Pork", "grams": 100, "weight_source": "user_entered"},
-            {"name": "Chicken", "grams": 200, "weight_source": "ai_estimate"},
+            {"name": "蛋", "display_name": "Egg", "grams": 60, "weight_source": "ai_estimate"},
+            {"name": "豬肉", "display_name": "Pork", "grams": 100, "weight_source": "user_entered"},
+            {"name": "雞肉", "display_name": "Chicken", "grams": 200, "weight_source": "ai_estimate"},
         ],
         "total_grams": 360,
         "unit": "g",
         "source": "member_b",
         "confirmed": True,
     }
-    assert to_nutrition_input(confirmed) == [
-        {"name": "Egg", "grams": 60}, {"name": "Pork", "grams": 100}, {"name": "Chicken", "grams": 200},
-    ]
+    assert to_nutrition_input(confirmed) == meal["dishes"]
     # An exported payload must be usable by strict JSON clients (NaN is not JSON).
     assert json.loads(json.dumps(meal, allow_nan=False)) == meal
 
@@ -235,7 +314,7 @@ def test_build_meal_is_the_simple_equivalent_of_the_existing_api():
 
 def test_build_meal_defaults_to_user_entered_weights():
     assert build_meal([{"name": "Egg", "grams": 60}]) == {
-        "dishes": [{"name": "Egg", "grams": 60, "weight_source": "user_entered"}],
+        "dishes": [{"name": "蛋", "display_name": "Egg", "grams": 60, "weight_source": "user_entered"}],
         "total_grams": 60,
         "unit": "g",
         "source": "member_b",
@@ -258,6 +337,7 @@ def test_build_meal_rejects_incomplete_foods_with_an_english_message(foods):
 def test_user_food_names_are_preserved_as_data_while_errors_are_english():
     meal = build_meal([{"name": "白飯", "grams": 150}])
     assert meal["dishes"][0]["name"] == "白飯"
+    assert meal["dishes"][0]["display_name"] == "White rice"
     with pytest.raises(ValueError, match="grams") as error:
         build_meal([{"name": "白飯"}])
     assert str(error.value).isascii()
@@ -268,7 +348,7 @@ def test_unrequested_nutrition_and_model_fields_are_not_exported():
         {"name": "Rice", "grams": 150, "calories": 999, "sodium": 50, "confidence": 0.99},
     ])
     meal = to_dietary_meal_data(confirmed)
-    assert meal["dishes"] == [{"name": "Rice", "grams": 150, "weight_source": "user_entered"}]
+    assert meal["dishes"] == [{"name": "米飯", "display_name": "Rice", "grams": 150, "weight_source": "user_entered"}]
     assert not any(key.startswith("total_") and key != "total_grams" for key in meal)
 
 
@@ -281,7 +361,7 @@ def test_unrequested_nutrition_and_model_fields_are_not_exported():
 ])
 def test_totals_use_decimal_arithmetic_without_binary_float_artifacts(weights, expected):
     confirmed = confirm_dishes([
-        {"name": f"Food {index}", "grams": grams}
+        {"name": f"Food {index}", "name_zh": f"食材{index}", "grams": grams}
         for index, grams in enumerate(weights, start=1)
     ])
     meal = to_dietary_meal_data(confirmed)
@@ -292,7 +372,7 @@ def test_totals_use_decimal_arithmetic_without_binary_float_artifacts(weights, e
 @pytest.mark.parametrize("weights", [[1e308, 1e308], [10**400]])
 def test_overflowing_total_is_rejected_during_confirmation(weights):
     with pytest.raises(ValueError, match="Total grams"):
-        confirm_dishes([{"name": f"Food {index}", "grams": grams} for index, grams in enumerate(weights)])
+        confirm_dishes([{"name": f"Food {index}", "name_zh": f"食材{index}", "grams": grams} for index, grams in enumerate(weights)])
 
 
 @pytest.mark.parametrize("grams", [1e308, 10**300, 5e-324])
@@ -422,5 +502,5 @@ def test_optional_actual_member_d_accepts_payload_offline(monkeypatch):
     result = advisor.evaluate_meal({"name": "Compatibility test", "conditions": []}, payload)
     assert payload == original
     assert isinstance(result, dict)
-    assert [dish["name"] for dish in result["dish_assessments"]] == ["Rice", "Vegetables", "Fish"]
+    assert [dish["name"] for dish in result["dish_assessments"]] == ["米飯", "蔬菜", "魚肉"]
     assert isinstance(result["engine_used"], str) and result["engine_used"]

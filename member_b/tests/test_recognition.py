@@ -76,6 +76,7 @@ def test_valid_candidates_require_confirmation_and_keep_injected_client_open(pre
     result = FoodRecognizer(client=client).recognize(prepared)
     assert result.status == "ok"
     assert result.dishes[0].name == "White rice"
+    assert result.dishes[0].name_zh == "白飯"
     assert result.requires_confirmation
     assert result.model == DEFAULT_MODEL
     assert len(client.calls) == 1
@@ -93,6 +94,7 @@ def test_separate_food_weight_estimates_remain_unconfirmed(prepared):
     result = FoodRecognizer(client=FakeClient(json.dumps(payload))).recognize(prepared)
     assert result.status == "ok"
     assert [(food.name, food.estimated_grams) for food in result.dishes] == [("Egg", 60), ("Pork", 100), ("Chicken", 200)]
+    assert [food.name_zh for food in result.dishes] == ["蛋", "豬肉", "雞肉"]
     assert result.requires_confirmation
     assert "photo estimates" in result.message and "not measured" in result.message
     assert "total_grams" not in result.model_dump()
@@ -126,6 +128,43 @@ def test_unknown_ingredient_weight_requires_manual_review(prepared):
     assert result.status == "uncertain"
     assert result.dishes[0].estimated_grams is None
     assert result.requires_confirmation
+
+
+def test_unknown_ingredient_translation_arrives_in_the_same_provider_call(prepared):
+    client = FakeClient(json.dumps(vision_payload(dishes=[{
+        "name": "Amaranth seeds", "name_zh": "莧籽", "estimated_grams": 20,
+    }])))
+    result = FoodRecognizer(client=client).recognize(prepared)
+    assert result.status == "ok"
+    assert result.dishes[0].name == "Amaranth seeds"
+    assert result.dishes[0].name_zh == "莧籽"
+    assert len(client.calls) == 1
+    assert "Traditional Chinese" in client.calls[0]["contents"][0]
+    assert "database_name" not in result.dishes[0].model_dump()
+
+
+@pytest.mark.parametrize("name,name_zh", [
+    ("Amaranth seeds", None), ("Amaranth seeds", "Amaranth seeds"),
+    ("Egg", "豬肉"), ("Chicken breast", "雞肉"),
+])
+def test_missing_or_conflicting_translation_requires_manual_review(prepared, name, name_zh):
+    result = FoodRecognizer(client=FakeClient(json.dumps(vision_payload(dishes=[{
+        "name": name, "name_zh": name_zh, "estimated_grams": 60,
+    }])))).recognize(prepared)
+    assert result.status == "uncertain"
+    assert result.dishes == []
+    assert result.error_code is None
+    assert "English and Traditional Chinese" in result.message
+    assert result.requires_confirmation
+
+
+def test_model_chinese_synonyms_use_the_same_local_mapping(prepared):
+    result = FoodRecognizer(client=FakeClient(json.dumps(vision_payload(dishes=[
+        {"name": "Fish", "name_zh": "魚", "estimated_grams": 100},
+        {"name": "Broccoli", "name_zh": "綠花椰菜", "estimated_grams": 50},
+    ])))).recognize(prepared)
+    assert result.status == "ok"
+    assert [candidate.name_zh for candidate in result.dishes] == ["魚肉", "青花菜"]
 
 
 @pytest.mark.parametrize("recipe", ["Egg fried rice", "Chicken curry", "Salad"])
@@ -192,6 +231,10 @@ def test_response_schema_marks_weight_as_optional_numeric_estimate():
     assert next(option for option in weight_schema["anyOf"] if option["type"] == "number")["exclusiveMinimum"] == 0
     assert "estimated_grams" not in dish_schema["required"]
     assert "total_grams" not in schema["properties"]
+    translation = dish_schema["properties"]["name_zh"]
+    assert {option["type"] for option in translation["anyOf"]} == {"string", "null"}
+    assert "name_zh" not in dish_schema["required"]
+    assert "database_name" not in dish_schema["properties"]
 
 
 @pytest.mark.parametrize("payload,status", [

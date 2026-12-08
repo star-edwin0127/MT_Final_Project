@@ -13,6 +13,10 @@ class DishCandidate(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     name: str = Field(min_length=1, max_length=80, description="A short English name for one separately visible ingredient, never a recipe, mixed dish, or cooking label.")
+    name_zh: str | None = Field(
+        default=None, min_length=1, max_length=80,
+        description="Traditional Chinese translation of the same ingredient, preserving specificity; null if unknown. This is an ingredient label, not a guessed food database entry.",
+    )
     alternatives: list[str] = Field(default_factory=list, max_length=5, description="Alternative English ingredient names, never recipe or mixed-dish names.")
     visual_notes: str = Field(default="", max_length=300, description="Visible evidence described briefly in English.")
     estimated_grams: float | None = Field(

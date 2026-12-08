@@ -18,7 +18,9 @@ if root not in sys.path:
 from dotenv import load_dotenv
 import streamlit as st
 
-from member_b.integration import confirm_dishes, to_dietary_meal_data, to_nutrition_input
+from member_b.integration import (
+    confirm_dishes, ingredient_labels, to_dietary_meal_data, to_nutrition_input,
+)
 from member_b.preprocessing import ImageValidationError, prepare_image
 from member_b.recognition import FoodRecognizer
 
@@ -39,15 +41,47 @@ def food_rows(table: list[dict]) -> list[dict]:
     for row in table:
         name = str(row.get("Food") or "").strip()
         grams = row.get("Grams")
-        if not name and grams is None:
+        if not name and grams is None and not row.get("Chinese") and not row.get("Database"):
             continue
         is_estimate = row.get("_ai") and row.get("_id") not in st.session_state.edited_weights
-        foods.append({
+        food = {
             "name": name,
+            "name_zh": str(row.get("Chinese") or "").strip() or None,
             "grams": grams,
             "weight_source": "ai_estimate" if is_estimate else "user_entered",
-        })
+        }
+        if row.get("Database"):
+            food["database_name"] = str(row["Database"]).strip()
+        foods.append(food)
     return foods
+
+
+def refresh_names(table: list[dict]) -> None:
+    """英文食材改了，重新確認中文與資料庫選擇，不能沿用上一項食材。"""
+    changed = False
+    for row in table:
+        name = str(row.get("Food") or "").strip()
+        previous = str(row.get("_label_for") or "").strip()
+        if name == previous:
+            continue
+        row["_label_for"] = name
+        if previous:
+            row["Chinese"], row["Database"] = "", ""
+        if not row.get("Chinese"):
+            try:
+                row["Chinese"] = ingredient_labels(name)["name"]
+            except ValueError:
+                row["Chinese"] = ""  # 不知道翻譯時留空，讓使用者填寫。
+        changed = True
+    if changed:
+        state = st.session_state
+        for index, row in enumerate(table):
+            row["_ai"] = bool(row.get("_ai") and row.get("_id") not in state.edited_weights)
+            row["_id"] = index
+        state.candidates, state.confirmed = table, None
+        state.edited_weights = set()
+        state.editor_version += 1
+        st.rerun()
 
 
 def main() -> None:
@@ -140,6 +174,8 @@ def main() -> None:
                 state.candidates = [
                     {
                         "Food": dish["name"], "Grams": dish.get("estimated_grams"),
+                        "Chinese": dish.get("name_zh") or "", "Database": "",
+                        "_label_for": dish["name"],
                         "_id": index, "_ai": dish.get("estimated_grams") is not None,
                     }
                     for index, dish in enumerate(state.result.get("dishes", []))
@@ -155,20 +191,30 @@ def main() -> None:
         "Add one ingredient per row, e.g., Egg, Pork, or Chicken. "
         "Split mixed dishes and confirm grams for each ingredient."
     )
+    st.caption(
+        "Review the Chinese handoff name. Database name is optional: enter only an exact catalog entry you selected. "
+        "Renaming an existing ingredient resets its mappings. The final summary stays in English."
+    )
     editor_key = f"foods_{state.editor_version}"
     table = st.data_editor(
-        state.candidates or [{"Food": "", "Grams": None, "_id": None, "_ai": False}],
+        state.candidates or [{
+            "Food": "", "Grams": None, "Chinese": "", "Database": "",
+            "_label_for": "", "_id": None, "_ai": False,
+        }],
         column_config={
             "Food": st.column_config.TextColumn("Ingredient", required=True),
             "Grams": st.column_config.NumberColumn("Grams (g)", min_value=0, required=True),
-            "_id": None, "_ai": None,
+            "Chinese": st.column_config.TextColumn("Chinese handoff name"),
+            "Database": st.column_config.TextColumn("Exact database name (optional)"),
+            "_id": None, "_ai": None, "_label_for": None,
         },
-        disabled=["_id", "_ai"], num_rows="dynamic", hide_index=True,
+        disabled=["_id", "_ai", "_label_for"], num_rows="dynamic", hide_index=True,
         key=editor_key, width="stretch",
     )
     # 累積「曾改過」的列；即使之後改回 AI 原值，也仍是 user_entered。
     changes = state.get(editor_key, {}).get("edited_rows", {})
     state.edited_weights.update(int(index) for index, fields in changes.items() if "Grams" in fields)
+    refresh_names(table)
     foods = food_rows(table)
     snapshot = json.dumps(foods, sort_keys=True, default=str)
     if state.confirmed and state.confirmed[0] != snapshot:
@@ -193,16 +239,16 @@ def main() -> None:
     meal = to_dietary_meal_data(confirmed)
     st.caption("Confirmed ingredient names and weights")
     for dish in meal["dishes"]:
-        st.text(f"{dish['name']} — {dish['grams']:g} g")
+        st.text(f"{dish['display_name']} — {dish['grams']:g} g")
     st.metric("Total weight", f"{meal['total_grams']:g} g")
     if any(dish["weight_source"] == "ai_estimate" for dish in meal["dishes"]):
         st.caption("The total includes AI estimates. It is not a measured weight.")
     st.download_button(
-        "Download meal JSON", json.dumps(meal, indent=2),
+        "Download meal JSON", json.dumps(meal, ensure_ascii=False, indent=2),
         "meal_record.json", "application/json", key="download_meal", on_click="ignore",
     )
     st.download_button(
-        "Download nutrition list", json.dumps(to_nutrition_input(confirmed), indent=2),
+        "Download nutrition list", json.dumps(to_nutrition_input(confirmed), ensure_ascii=False, indent=2),
         "nutrition_input.json", "application/json", key="download_nutrition", on_click="ignore",
     )
     with st.expander("View meal JSON"):

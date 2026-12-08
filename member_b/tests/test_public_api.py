@@ -64,6 +64,8 @@ def test_photo_candidates_and_confirmed_meal_are_separate(monkeypatch):
     result = recognize_food(picture(), api_key="test-key")
     assert result["status"] == "ok"
     assert result["dishes"][0]["estimated_grams"] == 60
+    assert result["dishes"][0]["name"] == "Egg"
+    assert result["dishes"][0]["name_zh"] == "蛋"
     assert "total_grams" not in result
     assert result["requires_confirmation"] is True
     assert len(calls) == 1
@@ -78,4 +80,7 @@ def test_photo_candidates_and_confirmed_meal_are_separate(monkeypatch):
     assert meal["confirmed"] is True
     assert meal["total_grams"] == 360
     assert meal["dishes"][0]["weight_source"] == "ai_estimate"
+    assert [dish["name"] for dish in meal["dishes"]] == ["蛋", "豬肉", "雞肉"]
+    assert [dish["display_name"] for dish in meal["dishes"]] == ["Egg", "Pork", "Chicken"]
+    assert all("database_name" not in dish for dish in meal["dishes"])
     assert len(calls) == 1

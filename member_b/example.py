@@ -13,5 +13,7 @@ if __name__ == "__main__":
         {"name": "Chicken", "grams": 200},
     ]
     meal = build_meal(foods)
-    print(json.dumps(meal, indent=2))
+    print(json.dumps(meal, ensure_ascii=False, indent=2))
+    for food in meal["dishes"]:
+        print(f"{food['display_name']} {food['grams']} g")
     print(f"Total weight: {meal['total_grams']} g")

@@ -65,11 +65,13 @@ def search_food(keyword: str, limit: int = 10) -> list[str]:
     return [r["name"] for r in rows]
 
 
-def find_food(name: str) -> Optional[sqlite3.Row]:
+def find_food(name: str, *, exact: bool = False) -> Optional[sqlite3.Row]:
     """比對順序：完全相同 > 開頭相同 > 包含 > 俗名；同順位取名稱最短者
-    【待：影像辨識組員】B 給的食材名稱要盡量接近食藥署名稱（中文），對不上就會變成 not_found"""
-    patterns = [("name = ?", name), ("name LIKE ?", f"{name}%"),
-                ("name LIKE ?", f"%{name}%"), ("alias_name LIKE ?", f"%{name}%")]
+    exact=True 僅接受正式名稱，避免把 B 的泛稱「蛋」誤配到加工食品。"""
+    patterns = [("name = ?", name)]
+    if not exact:
+        patterns += [("name LIKE ?", f"{name}%"), ("name LIKE ?", f"%{name}%"),
+                     ("alias_name LIKE ?", f"%{name}%")]
     with _connect() as conn:
         for cond, val in patterns:
             row = conn.execute(
@@ -122,14 +124,14 @@ def _nutrients_of(row, grams: float) -> tuple[dict, list[str]]:
     return result, missing
 
 
-def analyze_dish(name: str, grams: Optional[float] = None) -> dict:
+def analyze_dish(name: str, grams: Optional[float] = None, *, exact: bool = False) -> dict:
     """
     分析單一食材，回傳：
       {name, matched, grams, grams_estimated, nutrients, missing, ingredients}
     grams_estimated=True 表示克數是用預設值（DEFAULT_GRAMS）估的
     ingredients 給【待：過敏組員】做過敏原比對用（資料庫中比對到的正式名稱）
     """
-    row = find_food(name)
+    row = find_food(name, exact=exact)
     if row is None:
         return {"name": name, "matched": False, "grams": grams, "grams_estimated": False,
                 "nutrients": None, "missing": [], "ingredients": []}
@@ -151,7 +153,15 @@ def calc_meal(items: list) -> dict:
         name, grams = parse_item(item)
         if not name:
             continue
-        info = analyze_dish(name, grams)
+        bilingual = isinstance(item, dict) and ("display_name" in item or "database_name" in item)
+        lookup_name = item.get("database_name", name) if bilingual else name
+        lookup_name = lookup_name.strip() if isinstance(lookup_name, str) else ""
+        info = analyze_dish(lookup_name, grams, exact=bilingual)
+        if bilingual:
+            info["name"] = name  # 保留中文食材泛稱；正式比對結果已記在 ingredients。
+            for key in ("display_name", "database_name", "weight_source"):
+                if key in item:
+                    info[key] = item[key]
         dishes.append(info)
         if not info["matched"]:
             not_found.append(name)
@@ -187,8 +197,17 @@ def build_meal_data(items: list, allow_partial: bool = False) -> dict:
     dishes = []
     for d in meal["dishes"]:
         entry: dict = {"name": d["name"]}
+        bilingual = "display_name" in d or "database_name" in d
+        if bilingual:
+            for key in ("display_name", "database_name", "weight_source"):
+                if key in d:
+                    entry[key] = d[key]
         if d["grams"] and not d["grams_estimated"]:
-            entry["portion"] = f"{round(d['grams'])}g"
+            if bilingual:
+                entry["grams"] = d["grams"]
+                entry["portion"] = f"{d['grams']}g"
+            else:
+                entry["portion"] = f"{round(d['grams'])}g"
         if d["matched"]:
             entry["attributes"] = tag_attributes(d["nutrients"])
             if send_totals:   # 部分查不到時不傳單道鈉，避免 D 自動加總出低估值
@@ -222,7 +241,8 @@ def build_meal_data_from_b(b_data: Any, allow_partial: bool = False) -> dict:
       to_dietary_meal_data(...) -> {"dishes": [{"name","grams","weight_source",...}], "total_grams": ...}
       to_nutrition_input(...)   -> [{"name","grams",...}, ...]
     額外欄位 ai_estimated_weight=True 代表至少一項重量是 AI 粗估（非使用者秤重/自填）。
-    【待：影像辨識組員】B 的 integration.py 實際欄位名稱若不是 name/grams，改這裡即可
+    新版 B 的 name 是中文、display_name 是英文；僅使用正式名稱精確比對。
+    有 database_name 時使用該人工選定品項；查不到則保持 not_found，不改猜其他食品。
     """
     items = b_data.get("dishes", []) if isinstance(b_data, dict) else list(b_data or [])
     meal = build_meal_data(items, allow_partial=allow_partial)
