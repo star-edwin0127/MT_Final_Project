@@ -62,7 +62,7 @@ cp -n member_b/.env.example member_b/.env
 member_b/.venv/bin/python -m streamlit run member_b/app.py --browser.gatherUsageStats false
 ~~~
 
-啟動後開啟終端顯示的網址，預設通常是 http://localhost:8501。結束時在終端按 Ctrl+C。
+啟動後開啟終端顯示的網址，預設通常是 `http://localhost:8501`。結束時在終端按 Ctrl+C。
 
 ### 金鑰設定
 
