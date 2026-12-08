@@ -34,7 +34,7 @@ def vision_payload(**overrides):
     payload = {
         "image_is_food": True,
         "can_identify": True,
-        "dishes": [{"name": " White rice ", "alternatives": [], "visual_notes": "Visible white rice grains"}],
+        "dishes": [{"name": " White rice ", "alternatives": [], "visual_notes": "Visible white rice grains", "estimated_grams": 150}],
         "message": "The meal is visible.",
     }
     payload.update(overrides)
@@ -81,7 +81,7 @@ def test_valid_candidates_require_confirmation_and_keep_injected_client_open(pre
     assert len(client.calls) == 1
     assert not client.closed
     assert "grams" not in result.dishes[0].model_dump()
-    assert result.dishes[0].estimated_grams is None
+    assert result.dishes[0].estimated_grams == 150
 
 
 def test_separate_food_weight_estimates_remain_unconfirmed(prepared):
@@ -120,12 +120,61 @@ def test_invalid_weight_from_provider_is_not_exposed_as_food_result(prepared, we
     assert not result.dishes
 
 
-def test_unknown_weight_stays_unknown_in_successful_result(prepared):
+def test_unknown_ingredient_weight_requires_manual_review(prepared):
     payload = vision_payload(dishes=[{"name": "Pork", "estimated_grams": None}])
     result = FoodRecognizer(client=FakeClient(json.dumps(payload))).recognize(prepared)
-    assert result.status == "ok"
+    assert result.status == "uncertain"
     assert result.dishes[0].estimated_grams is None
     assert result.requires_confirmation
+
+
+@pytest.mark.parametrize("recipe", ["Egg fried rice", "Chicken curry", "Salad"])
+def test_mixed_dish_cannot_be_returned_as_one_ingredient_or_partial_meal(prepared, recipe):
+    payload = vision_payload(dishes=[
+        {"name": "Egg", "estimated_grams": 60},
+        {"name": recipe, "estimated_grams": 300},
+    ])
+    result = FoodRecognizer(client=FakeClient(json.dumps(payload))).recognize(prepared)
+    assert result.status == "uncertain"
+    assert result.dishes == []
+    assert result.error_code is None
+    assert "separate the visible ingredients manually" in result.message
+    assert "each ingredient's own weight" in result.message
+    assert result.requires_confirmation
+
+
+@pytest.mark.parametrize("name,canonical", [("Scrambled eggs", "Egg"), ("Grilled chicken", "Chicken")])
+def test_common_single_ingredient_aliases_use_shared_canonical_names(prepared, name, canonical):
+    payload = vision_payload(dishes=[{"name": name, "estimated_grams": 100}])
+    result = FoodRecognizer(client=FakeClient(json.dumps(payload))).recognize(prepared)
+    assert result.status == "ok"
+    assert result.dishes[0].name == canonical
+    assert result.dishes[0].estimated_grams == 100
+
+
+def test_identifiable_ingredient_specificity_is_preserved(prepared):
+    names = ["Brown rice", "White rice", "Chicken breast", "Salmon"]
+    payload = vision_payload(dishes=[{"name": name, "estimated_grams": 100} for name in names])
+    result = FoodRecognizer(client=FakeClient(json.dumps(payload))).recognize(prepared)
+    assert result.status == "ok"
+    assert [ingredient.name for ingredient in result.dishes] == names
+
+
+def test_alternatives_exclude_recipes_and_repeated_ingredient_aliases(prepared):
+    payload = vision_payload(dishes=[{
+        "name": "Egg", "estimated_grams": 60,
+        "alternatives": ["Boiled eggs", "Tofu", "Chicken curry", "tofu", "Egg fried rice"],
+    }])
+    result = FoodRecognizer(client=FakeClient(json.dumps(payload))).recognize(prepared)
+    assert result.status == "ok"
+    assert result.dishes[0].alternatives == ["Tofu"]
+
+
+def test_alias_normalization_happens_before_duplicate_weight_check(prepared):
+    payload = vision_payload(dishes=[{"name": "Fried egg", "estimated_grams": 60}, {"name": "Egg", "estimated_grams": 60}])
+    result = FoodRecognizer(client=FakeClient(json.dumps(payload))).recognize(prepared)
+    assert result.error_code == "invalid_response"
+    assert result.dishes == []
 
 
 def test_duplicate_food_names_are_rejected_before_weight_can_be_double_counted(prepared):

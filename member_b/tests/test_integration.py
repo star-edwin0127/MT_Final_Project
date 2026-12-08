@@ -17,6 +17,7 @@ from member_b.integration import (
     MAX_PORTION_LENGTH,
     build_meal,
     confirm_dishes,
+    normalize_ingredient_name,
     to_dietary_meal_data,
     to_nutrition_input,
 )
@@ -32,12 +33,81 @@ def test_confirm_normalizes_editor_data_without_mutating_it():
     ]
     original = copy.deepcopy(rows)
     assert confirm_dishes(rows, source="ai_confirmed") == [
-        {"name": "Steamed chicken", "portion": "120 g", "grams": 120,
+        {"name": "Chicken", "portion": "120 g", "grams": 120,
          "weight_source": "ai_estimate", "source": "ai_confirmed", "confirmed": True},
         {"name": "Rice", "grams": 150, "weight_source": "user_entered",
          "source": "ai_confirmed", "confirmed": True},
     ]
     assert rows == original
+
+
+@pytest.mark.parametrize(("name", "expected"), [
+    ("egg", "Egg"),
+    ("EGGS", "Egg"),
+    ("  boiled eggs  ", "Egg"),
+    ("Fried eggs", "Egg"),
+    ("Scrambled eggs", "Egg"),
+    ("Grilled chicken", "Chicken"),
+    ("Steamed chicken", "Chicken"),
+    ("Roasted chicken", "Chicken"),
+    ("Grilled pork", "Pork"),
+    ("Steamed pork", "Pork"),
+    ("Grilled beef", "Beef"),
+    ("Steamed fish", "Fish"),
+    ("Fried tofu", "Tofu"),
+    ("steamed BROWN RICE", "Brown rice"),
+    ("Grilled chicken breast", "Chicken breast"),
+    ("grilled SALMON", "Salmon"),
+])
+def test_explicit_single_ingredient_aliases_keep_specificity(name, expected):
+    assert normalize_ingredient_name(name) == expected
+
+
+@pytest.mark.parametrize("name", [
+    "Bok choy", "Black-eyed peas", "Salad greens", "Sandwich bread",
+    "Curry leaves", "Roasted mystery root", "Eggplant",
+])
+def test_unknown_ingredient_names_are_not_guessed_or_stripped(name):
+    assert normalize_ingredient_name(name) == name
+
+
+@pytest.mark.parametrize("name", [
+    "Egg fried rice", "Chicken fried rice", "Chicken curry", "Chicken rice",
+    "tomato-and-egg dish", "Tomato & eggs", "Salad", "Sandwich", "Pizza",
+])
+def test_mixed_dishes_require_separate_ingredients_and_confirmed_weights(name):
+    with pytest.raises(ValueError, match="separate ingredient rows.*individually confirmed weights"):
+        build_meal([{"name": name, "grams": 300}])
+
+
+def test_ingredient_normalization_preserves_grams_total_and_provenance():
+    foods = [
+        {"name": "Fried eggs", "grams": 60, "weight_source": "ai_estimate"},
+        {"name": "Grilled pork", "grams": 100},
+        {"name": "Roasted chicken", "grams": 200, "weight_source": "ai_estimate"},
+    ]
+    original = copy.deepcopy(foods)
+    confirmed = confirm_dishes(foods, source="ai_confirmed")
+    meal = to_dietary_meal_data(confirmed)
+    assert meal["dishes"] == [
+        {"name": "Egg", "grams": 60, "weight_source": "ai_estimate"},
+        {"name": "Pork", "grams": 100, "weight_source": "user_entered"},
+        {"name": "Chicken", "grams": 200, "weight_source": "ai_estimate"},
+    ]
+    assert meal["total_grams"] == 360
+    assert to_nutrition_input(confirmed) == [
+        {"name": "Egg", "grams": 60}, {"name": "Pork", "grams": 100},
+        {"name": "Chicken", "grams": 200},
+    ]
+    assert foods == original
+
+
+def test_mixed_dish_does_not_produce_a_partial_meal_or_guessed_weight_split():
+    foods = [{"name": "Egg", "grams": 60}, {"name": "Chicken fried rice", "grams": 300}]
+    original = copy.deepcopy(foods)
+    with pytest.raises(ValueError, match="mixed dish"):
+        build_meal(foods)
+    assert foods == original
 
 
 @pytest.mark.parametrize("rows", [None, {}, "Rice", (), ["Rice"], [None]])
@@ -352,5 +422,5 @@ def test_optional_actual_member_d_accepts_payload_offline(monkeypatch):
     result = advisor.evaluate_meal({"name": "Compatibility test", "conditions": []}, payload)
     assert payload == original
     assert isinstance(result, dict)
-    assert [dish["name"] for dish in result["dish_assessments"]] == ["Rice", "Vegetables", "Steamed fish"]
+    assert [dish["name"] for dish in result["dish_assessments"]] == ["Rice", "Vegetables", "Fish"]
     assert isinstance(result["engine_used"], str) and result["engine_used"]

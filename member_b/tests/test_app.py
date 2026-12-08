@@ -82,7 +82,7 @@ def provider(monkeypatch, *, dishes=None, food=True, identified=True):
     calls = []
     payload = {
         "image_is_food": food, "can_identify": identified,
-        "dishes": FOODS if dishes is None else dishes, "message": "Please review the foods and weights.",
+        "dishes": FOODS if dishes is None else dishes, "message": "Please review the ingredients and weights.",
     }
     def generate(_self, image):
         calls.append(image)
@@ -105,8 +105,8 @@ def test_initial_missing_key_and_english_ui():
     assert app.button(key="confirm").disabled
     assert not app.get("download_button")
     assert [item.value for item in app.subheader] == [
-        "1. Add a photo", "2. Prepare the photo", "3. Identify food",
-        "4. Review food and weight", "5. Export the meal",
+        "1. Add a photo", "2. Prepare the photo", "3. Identify ingredients",
+        "4. Review ingredients and weight", "5. Export the meal",
     ]
     assert any("not configured" in item.value for item in app.info)
 
@@ -228,4 +228,19 @@ def test_no_food_or_uncertain_never_invents_dishes(monkeypatch, picture, food):
     assert not app.exception
     assert app.session_state.result["status"] == ("uncertain" if food else "no_food")
     assert app.session_state.candidates == []
+    assert not app.metric and not app.get("download_button")
+
+
+def test_canonical_ingredient_is_shown_and_mixed_dish_cannot_export():
+    app = start()
+    app.radio(key="input_mode").set_value("Manual").run()
+    edit(app, {0: {"Food": "Grilled chicken", "Grams": 100}})
+    meal = confirm(app)
+    assert meal["dishes"] == [{"name": "Chicken", "grams": 100, "weight_source": "user_entered"}]
+    assert any(item.value == "Chicken — 100 g" for item in app.text)
+    edit(app, {0: {"Food": "Chicken fried rice"}})
+    assert not app.metric and not app.get("download_button")
+    app.button(key="confirm").click().run()
+    assert not app.exception and app.error
+    assert "mixed dish" in app.error[0].value
     assert not app.metric and not app.get("download_button")
