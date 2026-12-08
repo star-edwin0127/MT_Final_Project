@@ -20,7 +20,7 @@ from streamlit.testing.v1 import AppTest
 from member_b.recognition import FoodRecognizer
 
 
-APP = Path(__file__).resolve().parents[1] / "app.py"
+APP = Path(__file__).resolve().parents[1] / "food_recognition.py"
 
 
 @pytest.fixture(autouse=True)
