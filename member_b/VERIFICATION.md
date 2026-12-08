@@ -17,6 +17,7 @@
 | Streamlit 程式啟動 | 伺服器成功啟動 |
 | 原本 B 分支 README | 與下載的基準版本逐字一致 |
 | README 的兩份交接 JSON 範例 | 與實際轉接函式輸出一致，總重量為 360 g |
+| 主程式更名為 food_recognition.py 後的介面回歸 | **20 passed，1 warning，9.53 秒**；README、Windows 啟動檔與測試入口皆已同步更新 |
 
 測試範圍包含：
 

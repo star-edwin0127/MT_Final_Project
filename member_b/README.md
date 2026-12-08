@@ -47,7 +47,7 @@ py -3.12 -m venv member_b/.venv
 .\member_b\.venv\Scripts\python.exe -m pip install -r member_b/requirements.txt
 Copy-Item member_b/.env.example member_b/.env
 notepad member_b/.env
-.\member_b\.venv\Scripts\python.exe -m streamlit run member_b/app.py --browser.gatherUsageStats false
+.\member_b\.venv\Scripts\python.exe -m streamlit run member_b/food_recognition.py --browser.gatherUsageStats false
 ~~~
 
 如果 member_b/.env 已存在，保留原檔即可，不要再次覆蓋。
@@ -59,7 +59,7 @@ python3 -m venv member_b/.venv
 member_b/.venv/bin/python -m pip install -r member_b/requirements.txt
 cp -n member_b/.env.example member_b/.env
 # 使用文字編輯器填入 member_b/.env
-member_b/.venv/bin/python -m streamlit run member_b/app.py --browser.gatherUsageStats false
+member_b/.venv/bin/python -m streamlit run member_b/food_recognition.py --browser.gatherUsageStats false
 ~~~
 
 啟動後開啟終端顯示的網址，預設通常是 `http://localhost:8501`。結束時在終端按 Ctrl+C。
@@ -99,7 +99,7 @@ GEMINI_VISION_MODEL=gemini-3.5-flash-lite
 
 | 檔案 | 負責什麼 |
 |---|---|
-| app.py | 拍照／上傳介面、操作流程與目前使用者的狀態 |
+| food_recognition.py | 主程式：拍照／上傳介面、操作流程與目前使用者的狀態 |
 | preprocessing.py | 圖片驗證、方向校正、OpenCV 影像前處理 |
 | models.py | AI 候選食物、估計公克數與辨識結果的資料結構 |
 | recognition.py | Gemini 呼叫、結構化回應驗證與錯誤分類 |
@@ -111,7 +111,7 @@ GEMINI_VISION_MODEL=gemini-3.5-flash-lite
 | .env.example | 不含真實金鑰的設定範本 |
 | VERIFICATION.md | 本次實際執行的檢查與尚未驗證的項目 |
 
-建議先看 integration.py 理解交付格式，再看 preprocessing.py 和 recognition.py，最後看 app.py 的畫面與狀態管理。
+建議先看 integration.py 理解交付格式，再看 preprocessing.py 和 recognition.py，最後看 food_recognition.py 的畫面與狀態管理。
 
 ## 5. 給前端與系統整合同學
 

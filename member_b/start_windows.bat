@@ -18,7 +18,7 @@ if not exist "member_b\.env" (
 
 echo Starting CarePlate photo recognition...
 echo For AI recognition, set GEMINI_API_KEY in member_b\.env.
-"member_b\.venv\Scripts\python.exe" -m streamlit run "member_b\app.py" --browser.gatherUsageStats false
+"member_b\.venv\Scripts\python.exe" -m streamlit run "member_b\food_recognition.py" --browser.gatherUsageStats false
 if errorlevel 1 goto :failed
 exit /b 0
 

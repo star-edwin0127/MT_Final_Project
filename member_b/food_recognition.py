@@ -1,6 +1,6 @@
 """Member B's standalone, opt-in food-photo recognition interface.
 
-Run from the repository root with ``python -m streamlit run member_b/app.py``.
+Run from the repository root with ``python -m streamlit run member_b/food_recognition.py``.
 Images are processed in memory. Only an explicit recognition click sends the
 prepared image to the provider; downloads require a separate human confirmation.
 """
