@@ -4,9 +4,7 @@ build_db.py —— 營養分析模組：建立 food.db（SQLite）
       不給路徑時，使用 data/food_raw.csv；若不存在則用示範資料 food_raw_SAMPLE.csv
 
 資料表：
-  foods         每 100g 的營養素（來源：食藥署「台灣食品成分資料庫」）
-  dish_recipe   菜名 -> 食材組成（給 影像辨識組員 辨識出的菜名使用）
-  high_purine   高普林關鍵字（食藥署資料通常沒有普林欄位，自建）
+  foods   每 100g 的營養素（來源：食藥署「台灣食品成分資料庫」）
 """
 import os
 import sys
@@ -17,13 +15,13 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "food.db")
 DATA_DIR = os.path.join(BASE_DIR, "data")
 
-# 內部欄位 -> 原始 CSV 欄位「開頭關鍵字」（用開頭比對，避免 (g)/(mg) 單位寫法不同而對不上）
+# 內部欄位 -> 原始 CSV 欄位「開頭關鍵字」（依序嘗試，用開頭比對，避免 (g)/(mg) 單位寫法不同而對不上）
 # ⚠️ 下載食藥署檔案後，如果欄位名稱不同，只要改這裡
 COLUMN_KEYWORDS = {
     "name": ["樣品名稱"],
     "category": ["食品分類"],
     "alias_name": ["俗名"],
-    "calories": ["修正熱量"],
+    "calories": ["修正熱量", "熱量"],   # 優先用「修正熱量」，沒有才用「熱量」
     "protein": ["粗蛋白"],
     "fat": ["粗脂肪"],
     "sat_fat": ["飽和脂肪"],
@@ -73,24 +71,12 @@ def main():
         print(f"[提示] 找不到正式資料，改用示範資料：{csv_path}（數值非官方，僅供測試）")
 
     foods = load_foods(csv_path)
-    recipes = pd.read_csv(os.path.join(DATA_DIR, "dish_alias.csv"), encoding="utf-8-sig")
-    purine = pd.read_csv(os.path.join(DATA_DIR, "high_purine.csv"), encoding="utf-8-sig")
 
     with sqlite3.connect(DB_PATH) as conn:
         foods.to_sql("foods", conn, if_exists="replace", index=False)
-        recipes.to_sql("dish_recipe", conn, if_exists="replace", index=False)
-        purine.to_sql("high_purine", conn, if_exists="replace", index=False)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_food_name ON foods(name)")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_recipe_dish ON dish_recipe(dish)")
 
-        # 檢查：recipe 裡的食材是否都查得到
-        names = set(foods["name"])
-        missing = [i for i in recipes["ingredient"].unique()
-                   if i not in names and not any(i in n for n in names)]
-        if missing:
-            print("[警告] dish_alias.csv 中這些食材在 foods 找不到，請修正名稱：", missing)
-
-    print(f"完成：foods {len(foods)} 筆、dish_recipe {len(recipes)} 列、high_purine {len(purine)} 筆 -> {DB_PATH}")
+    print(f"完成：foods {len(foods)} 筆 -> {DB_PATH}")
 
 
 if __name__ == "__main__":
