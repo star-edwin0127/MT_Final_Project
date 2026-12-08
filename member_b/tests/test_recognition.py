@@ -34,8 +34,8 @@ def vision_payload(**overrides):
     payload = {
         "image_is_food": True,
         "can_identify": True,
-        "dishes": [{"name": " 白飯 ", "alternatives": [], "visual_notes": "可見白色米粒"}],
-        "message": "可看到餐點。",
+        "dishes": [{"name": " White rice ", "alternatives": [], "visual_notes": "Visible white rice grains"}],
+        "message": "The meal is visible.",
     }
     payload.update(overrides)
     return payload
@@ -75,7 +75,7 @@ def test_valid_candidates_require_confirmation_and_keep_injected_client_open(pre
     client = FakeClient(json.dumps(vision_payload()))
     result = FoodRecognizer(client=client).recognize(prepared)
     assert result.status == "ok"
-    assert result.dishes[0].name == "白飯"
+    assert result.dishes[0].name == "White rice"
     assert result.requires_confirmation
     assert result.model == DEFAULT_MODEL
     assert len(client.calls) == 1
@@ -86,34 +86,34 @@ def test_valid_candidates_require_confirmation_and_keep_injected_client_open(pre
 
 def test_separate_food_weight_estimates_remain_unconfirmed(prepared):
     payload = vision_payload(dishes=[
-        {"name": "蛋", "estimated_grams": 60},
-        {"name": "豬肉", "estimated_grams": 100},
-        {"name": "雞肉", "estimated_grams": 200},
+        {"name": "Egg", "estimated_grams": 60},
+        {"name": "Pork", "estimated_grams": 100},
+        {"name": "Chicken", "estimated_grams": 200},
     ])
     result = FoodRecognizer(client=FakeClient(json.dumps(payload))).recognize(prepared)
     assert result.status == "ok"
-    assert [(food.name, food.estimated_grams) for food in result.dishes] == [("蛋", 60), ("豬肉", 100), ("雞肉", 200)]
+    assert [(food.name, food.estimated_grams) for food in result.dishes] == [("Egg", 60), ("Pork", 100), ("Chicken", 200)]
     assert result.requires_confirmation
-    assert "照片估算" in result.message and "不是實際秤重" in result.message
+    assert "photo estimates" in result.message and "not measured" in result.message
     assert "total_grams" not in result.model_dump()
     assert all("grams" not in food.model_dump() for food in result.dishes)
 
 
 @pytest.mark.parametrize("weight", [1, 60, 100.5, 200.0, None])
 def test_estimated_grams_accepts_positive_finite_numbers_or_unknown(weight):
-    candidate = DishCandidate(name="蛋", estimated_grams=weight)
+    candidate = DishCandidate(name="Egg", estimated_grams=weight)
     assert candidate.estimated_grams == weight
 
 
 @pytest.mark.parametrize("weight", [True, False, "60", "60g", "", 0, -1, float("nan"), float("inf"), float("-inf"), [], {}])
 def test_estimated_grams_rejects_invalid_weights_in_direct_contract(weight):
     with pytest.raises(ValidationError):
-        DishCandidate(name="蛋", estimated_grams=weight)
+        DishCandidate(name="Egg", estimated_grams=weight)
 
 
 @pytest.mark.parametrize("weight", [True, False, "60", "60g", "", 0, -1, float("nan"), float("inf"), float("-inf"), [], {}])
 def test_invalid_weight_from_provider_is_not_exposed_as_food_result(prepared, weight):
-    payload = vision_payload(dishes=[{"name": "蛋", "estimated_grams": weight}])
+    payload = vision_payload(dishes=[{"name": "Egg", "estimated_grams": weight}])
     result = FoodRecognizer(client=FakeClient(json.dumps(payload))).recognize(prepared)
     assert result.status == "error"
     assert result.error_code == "invalid_response"
@@ -121,7 +121,7 @@ def test_invalid_weight_from_provider_is_not_exposed_as_food_result(prepared, we
 
 
 def test_unknown_weight_stays_unknown_in_successful_result(prepared):
-    payload = vision_payload(dishes=[{"name": "豬肉", "estimated_grams": None}])
+    payload = vision_payload(dishes=[{"name": "Pork", "estimated_grams": None}])
     result = FoodRecognizer(client=FakeClient(json.dumps(payload))).recognize(prepared)
     assert result.status == "ok"
     assert result.dishes[0].estimated_grams is None
@@ -129,7 +129,7 @@ def test_unknown_weight_stays_unknown_in_successful_result(prepared):
 
 
 def test_duplicate_food_names_are_rejected_before_weight_can_be_double_counted(prepared):
-    payload = vision_payload(dishes=[{"name": "蛋", "estimated_grams": 60}, {"name": " 蛋 ", "estimated_grams": 60}])
+    payload = vision_payload(dishes=[{"name": "Egg", "estimated_grams": 60}, {"name": " Egg ", "estimated_grams": 60}])
     result = FoodRecognizer(client=FakeClient(json.dumps(payload))).recognize(prepared)
     assert result.error_code == "invalid_response"
     assert not result.dishes
@@ -162,9 +162,9 @@ def test_classification_states(prepared, payload, status):
     vision_payload(dishes=[]),
     vision_payload(image_is_food="true"),
     vision_payload(dishes=[{"name": "", "alternatives": []}]),
-    vision_payload(dishes=[{"name": "白飯", "grams": 100}]),
-    vision_payload(dishes=[{"name": "飯"}] * 21),
-    vision_payload(dishes=[{"name": "飯", "alternatives": ["甲", "乙", "丙", "丁", "戊", "己"]}]),
+    vision_payload(dishes=[{"name": "White rice", "grams": 100}]),
+    vision_payload(dishes=[{"name": "Rice"}] * 21),
+    vision_payload(dishes=[{"name": "Rice", "alternatives": ["A", "B", "C", "D", "E", "F"]}]),
     vision_payload(total_grams=360),
 ])
 def test_invalid_or_inconsistent_schema_is_rejected(prepared, payload):
@@ -280,7 +280,7 @@ def test_actual_sdk_request_encoding_and_structured_response_with_mock_transport
         assert body["generationConfig"]["maxOutputTokens"] == 4096
         dish_schema = body["generationConfig"]["responseJsonSchema"]["$defs"]["DishCandidate"]
         assert "estimated_grams" in dish_schema["properties"]
-        payload = vision_payload(dishes=[{"name": "白飯", "estimated_grams": 150}])
+        payload = vision_payload(dishes=[{"name": "White rice", "estimated_grams": 150}])
         return httpx.Response(200, json={"candidates": [{"content": {"role": "model", "parts": [{"text": json.dumps(payload)}]}, "finishReason": "STOP"}]})
 
     # Both SDK transports are mocked so this test never depends on a host proxy
@@ -292,7 +292,7 @@ def test_actual_sdk_request_encoding_and_structured_response_with_mock_transport
     try:
         result = FoodRecognizer(client=client).recognize(prepared)
         assert result.status == "ok"
-        assert result.dishes[0].name == "白飯"
+        assert result.dishes[0].name == "White rice"
         assert result.dishes[0].estimated_grams == 150
         assert len(requests) == 1
         assert not http_client.is_closed
