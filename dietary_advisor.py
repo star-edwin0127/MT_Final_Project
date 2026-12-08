@@ -1,21 +1,22 @@
 """
-CarePlate (食在安心) - 組員 D 核心模組：個人化飲食建議推論引擎與高齡聽力補償語音合成
-檔案：dietary_advisor.py
+CarePlate - Member D Core Module: Personalized Dietary Risk Advisor & Senior-Friendly TTS
+File: dietary_advisor.py
 
-核心架構（雙軌融合，適用真實世界任意菜色與慢性病）：
-1. 【主引擎：Gemini API 即時結構化營養醫學推論】：
-   - 支援任意真實世界菜色（不論是組員 B/C 傳入的完整營養 JSON，或僅有自由文字菜名清單）。
-   - 透過 Pydantic Structured Output 強制回傳標準 JSON，即時針對每道菜與長者病史（高血壓、痛風、
-     糖尿病、慢性腎臟病、高血脂，甚至任何自訂病史/過敏原）判定紅黃綠燈、個別菜色評估、
-     肌少症熱量/蛋白質提醒與親切口語餐前叮嚀。
-   - 預設採用高速 `gemini-3.5-flash-lite`（約 1 秒內回應），並具備多模型自動容錯備援。
-2. 【臨床安全護欄 + 離線規則備案】：
-   - 當組員 C 有提供具體數值（鈉、鉀、糖、熱量、蛋白質、普林）時，本機臨床規則會作為安全底線，
-     確保急性紅燈絕不會被漏判或降級。
-   - 若無網路、未設定 API Key 或手動關閉 AI 模式，自動無縫切換至本機多準則決策樹，確保系統 100% 穩定運作。
-3. 【高齡聽力補償語音合成 (Edge-TTS)】：
-   - 採用台灣繁體親切音色，內建 0.85x 慢速（rate="-15%"）、低頻溫暖人聲微調（pitch="-4Hz"）
-     與清晰音量增益（volume="+10%"），若系統安裝 ffmpeg 亦可選擇開啟 500Hz~1500Hz 中低頻 EQ 增益。
+Core Architecture (Hybrid Real-Time AI + Clinical Guardrails + Offline Fallback):
+1. [Primary Engine - Gemini API Real-Time Structured Clinical Reasoning]:
+   - Evaluates any real-world dishes and portions (either full nutrition dicts from Members B/C
+     or plain dish names with optional portions).
+   - Uses Pydantic Structured Output to return standardized JSON: per-dish traffic-light levels,
+     calorie/sodium estimation when omitted, BMI-aware & sarcopenia guidance, adult daily intake
+     context, and a warm, natural conversational English pre-meal voice script.
+2. [Clinical Safety Guardrails + Offline Rule Engine]:
+   - Enforces deterministic numeric safety thresholds (sodium, potassium, sugar, calories, protein,
+     purines) so critical red-light alerts are never missed or downgraded.
+   - Incorporates Height/Weight/BMI calculations and Adult Daily Recommended Dietary Intake standards.
+   - Falls back seamlessly to the local rule-based engine when offline or when AI is disabled.
+3. [Senior-Friendly Voice Synthesis (Edge-TTS)]:
+   - Uses natural English neural voices (default: `en-US-AvaMultilingualNeural`) with adjustable
+     speech rate and optional ffmpeg mid-low frequency EQ boost (500Hz-1500Hz).
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import subprocess
 from typing import Any, Literal, Optional
@@ -31,68 +33,163 @@ import edge_tts
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field
 
-# 載入與模組同目錄（或當前目錄）的 .env 檔案
 _MODULE_DIR = os.path.dirname(os.path.abspath(__file__))
 load_dotenv(os.path.join(_MODULE_DIR, ".env"))
 load_dotenv()
 
 
 # =============================================================================
-# Gemini Structured Output JSON Schema（確保真實世界 API 回傳 100% 結構化）
+# Gemini Structured Output JSON Schema
 # =============================================================================
 class DishAssessment(BaseModel):
-    name: str = Field(description="菜色名稱")
+    name: str = Field(description="Dish name")
     level: Literal["red", "yellow", "green"] = Field(
-        description="單道菜色燈號：red=急症禁忌避免食用，yellow=需控制份量或進食順序，green=安全健康推薦"
+        description="Per-dish traffic light: red=acute risk/avoid, yellow=limit portion or eat veggies first, green=safe and healthy"
     )
-    reason: str = Field(description="給長者或照護者看的簡明判斷理由（15~35字繁體中文）")
+    reason: str = Field(description="Concise explanation for the user/caregiver (10-25 words in English)")
+
+
+class FoodGroupAssessment(BaseModel):
+    group: Literal[
+        "Whole Grains & Tubers",
+        "Soy, Fish, Eggs & Meat",
+        "Vegetables",
+        "Fruits",
+        "Dairy",
+        "Oils, Fats & Nuts",
+    ] = Field(description="One of the 6 standard food groups")
+    estimated_servings: float = Field(description="Estimated servings in this meal (0.0 if absent)")
+    status: Literal["too_little", "balanced", "too_much"] = Field(
+        description="Whether this food group in the current meal is too_little, balanced, or too_much"
+    )
+    note: str = Field(description="Short practical note on portion adequacy (8-18 words in English)")
 
 
 class MealEvaluationSchema(BaseModel):
     overall_level: Literal["red", "yellow", "green"] = Field(
-        description="整份餐點總燈號：只要有任何急性禁忌或紅燈菜色就必須是 red"
+        description="Overall meal status: MUST be 'red' if any acute contraindication or red dish exists"
     )
     estimated_calories: int = Field(
-        description="整份餐點預估總熱量 (kcal)。若輸入已提供有效數值則沿用，否則依常見台灣份量合理估算"
+        description="Estimated total meal calories (kcal). Keep provided value if given, otherwise estimate from dishes & portions"
     )
     estimated_sodium: int = Field(
-        description="整份餐點預估總鈉含量 (mg)。若輸入已提供有效數值則沿用，否則依常見台灣份量合理估算"
+        description="Estimated total meal sodium (mg). Keep provided value if given, otherwise estimate from dishes & portions"
     )
     dish_assessments: list[DishAssessment] = Field(
-        description="針對每一道菜色的逐項紅黃綠燈評估"
+        description="Per-dish red/yellow/green assessment"
+    )
+    food_group_assessments: list[FoodGroupAssessment] = Field(
+        description="Assessment for ALL 6 food groups (Whole Grains & Tubers, Soy/Fish/Eggs/Meat, Vegetables, Fruits, Dairy, Oils/Fats/Nuts)"
     )
     alerts: list[str] = Field(
-        description="🔴 紅燈急症禁忌清單（針對長者病史之高風險菜色與具體醫學風險；若無則空陣列）"
+        description="Red-light acute risk warnings based on medical conditions/allergies; empty list if none"
     )
     cautions: list[str] = Field(
-        description="🟡 黃燈提醒清單（份量控制、進食順序、熱量/蛋白質不足或過高等；若無則空陣列）"
+        description="Yellow-light reminders (portion control, eating order, BMI-based calorie/sugar/fat cautions); empty list if none"
     )
     praises: list[str] = Field(
-        description="🟢 綠燈正面鼓勵清單（健康菜色、均衡營養等優點；若無則空陣列）"
+        description="Green-light positive encouragement for healthy items or balanced nutrition; empty list if none"
+    )
+    bmi_advice: str = Field(
+        description="Short personalized dietary note tailored to the user's BMI category and muscle/weight maintenance (15-30 words in English)"
     )
     sarcopenia_note: str = Field(
-        description="針對高齡肌少症預防之熱量與蛋白質簡短建議（一句話，約20~40字繁體中文）"
+        description="Short note on calorie and protein sufficiency to prevent muscle loss / sarcopenia (15-30 words in English)"
     )
     speech_text: str = Field(
-        description="80~120字溫暖親切的台灣口語餐前叮嚀，適合直接以語音朗讀給長輩聽，不可含任何 Markdown 符號或項目符號"
+        description="55-95 words of warm, natural, everyday spoken English pre-meal advice suitable for TTS. No markdown, bullets, or emojis."
     )
 
 
 class DietaryAdvisor:
     """
-    長者個人化飲食建議推論引擎（Gemini 即時結構化判斷 + 本機臨床安全護欄 + Edge-TTS 聽力補償語音）
+    Personalized Dietary Risk Engine (Gemini Real-Time Reasoning + Clinical Guardrails + BMI & Daily Standards + Edge-TTS)
     """
 
-    # 單餐醫學參考門檻（本機臨床安全護欄使用）
-    SODIUM_LIMIT_NORMAL = 800          # 一般長者單餐鈉建議上限 (mg)
-    SODIUM_LIMIT_HYPERTENSION = 600    # 高血壓 / 腎臟病單餐鈉警戒線 (mg)
-    POTASSIUM_LIMIT_CKD = 800          # 慢性腎臟病單餐鉀警戒線 (mg)
-    SUGAR_LIMIT_DIABETES = 25          # 糖尿病單餐精緻糖警戒線 (g)
-    PROTEIN_MIN_SARCOPENIA = 15        # 一般高齡預防肌少症單餐建議最低蛋白質 (g)
-    CALORIE_MIN_SUGGESTED = 350        # 單餐建議最低熱量 (kcal，過低易肌少症)
-    CALORIE_MAX_SUGGESTED = 800        # 單餐建議最高熱量 (kcal)
+    # Per-meal clinical reference thresholds (local guardrails & fallback)
+    SODIUM_LIMIT_NORMAL = 800          # General adult per-meal sodium cap (mg)
+    SODIUM_LIMIT_HYPERTENSION = 600    # Hypertension / CKD per-meal sodium alert threshold (mg)
+    POTASSIUM_LIMIT_CKD = 800          # CKD per-meal potassium alert threshold (mg)
+    SUGAR_LIMIT_DIABETES = 25          # Diabetes per-meal added sugar alert threshold (g)
+    PROTEIN_MIN_SARCOPENIA = 15        # General older adult minimum protein per meal (g)
+    CALORIE_MIN_SUGGESTED = 350        # Suggested minimum meal calories (kcal)
+    CALORIE_MAX_SUGGESTED = 800        # Suggested maximum meal calories (kcal)
 
-    # Gemini 模型優先順序（兼顧 1 秒級即時性與備援穩定性）
+    # Adult Daily Recommended Dietary Intake Standards (WHO / USDA / Dietary Guidelines)
+    ADULT_DAILY_STANDARDS = {
+        "calories_kcal": 2000,         # Standard adult reference (personalized if height/weight given)
+        "protein_g": 56,               # ~0.8-1.0 g/kg/day general adult (seniors: 1.0-1.2 g/kg unless CKD)
+        "sodium_mg_general": 2300,     # General adult upper limit (WHO recommends < 2000 mg)
+        "sodium_mg_hypertension": 1500,# Stricter limit for hypertension / CKD
+        "potassium_mg_general": 3000,  # General adult target (~2600-3400 mg/day)
+        "potassium_mg_ckd": 2000,      # Restricted limit for CKD
+        "added_sugar_g_max": 25,       # WHO conditional target (< 25 g/day; general cap < 50 g)
+        "fiber_g": 28,                 # Adult daily dietary fiber target (25-30 g/day)
+        "water_ml": 1800,              # Typical daily fluid target (1500-2000 mL unless CKD fluid-restricted)
+    }
+
+    # Taiwan FDA 11 Official Food Allergen Categories (with regulatory exemptions)
+    OFFICIAL_11_ALLERGENS = {
+        "crustaceans": {
+            "label": "Crustaceans & products (shrimp, crab, lobster)",
+            "keywords": ("shrimp", "prawn", "crab", "lobster", "crawfish", "crustacean", "krill", "蝦", "蟹", "龍蝦", "甲殼"),
+        },
+        "mango": {
+            "label": "Mango & products",
+            "keywords": ("mango", "芒果"),
+        },
+        "peanuts": {
+            "label": "Peanuts & products",
+            "keywords": ("peanut", "groundnut", "花生"),
+        },
+        "milk": {
+            "label": "Milk / goat's milk & products (excl. lactitol)",
+            "keywords": ("milk", "cheese", "butter", "cream", "yogurt", "whey", "casein", "goat milk", "latte", "milk tea", "奶", "乳酪", "起司", "奶油", "優格"),
+            "exemptions": ("lactitol", "乳糖醇"),
+        },
+        "eggs": {
+            "label": "Eggs & products",
+            "keywords": ("egg", "mayonnaise", "omelet", "custard", "蛋", "美乃滋", "布丁"),
+        },
+        "tree_nuts": {
+            "label": "Tree nuts & products (almond, walnut, cashew, etc.)",
+            "keywords": ("almond", "walnut", "cashew", "hazelnut", "pistachio", "pecan", "macadamia", "pine nut", "chestnut", "nut", "堅果", "杏仁", "核桃", "腰果", "開心果", "夏威夷豆"),
+        },
+        "sesame": {
+            "label": "Sesame & products",
+            "keywords": ("sesame", "tahini", "芝麻", "麻油", "胡麻"),
+        },
+        "gluten": {
+            "label": "Gluten-containing grains & products (excl. glucose syrup, maltodextrin, alcohol)",
+            "keywords": ("wheat", "barley", "rye", "oat", "gluten", "bread", "toast", "noodle", "pasta", "vermicelli", "dumpling", "bun", "flour", "cake", "pastry", "麵", "麵包", "吐司", "麥", "麩質", "水餃", "饅頭", "蛋糕"),
+            "exemptions": ("glucose syrup", "maltodextrin", "wine", "alcohol", "葡萄糖漿", "麥芽糊精", "酒"),
+        },
+        "soybeans": {
+            "label": "Soybeans & products (excl. refined soy oil, tocopherols, phytosterols)",
+            "keywords": ("soy", "soya", "tofu", "edamame", "miso", "tempeh", "soy sauce", "豆漿", "豆腐", "豆干", "毛豆", "味噌", "醬油", "大豆", "黃豆"),
+            "exemptions": ("refined soybean oil", "tocopherol", "phytosterol", "精煉大豆油", "生育醇", "植物固醇"),
+        },
+        "fish": {
+            "label": "Fish & products (excl. fish gelatin for vitamin/wine use)",
+            "keywords": ("fish", "salmon", "tuna", "cod", "sea bass", "mackerel", "sardine", "anchovy", "fish sauce", "bonito", "魚", "鱸魚", "鮭魚", "鮪魚", "鱈魚", "吻仔魚", "柴魚"),
+            "exemptions": ("fish gelatin", "魚明膠"),
+        },
+        "sulfites": {
+            "label": "Sulfites (>= 10 mg/kg SO2 residue: dried fruits, wine, pickled/bleached items)",
+            "keywords": ("sulfite", "sulphite", "sulfur dioxide", "dried fruit", "raisin", "wine", "pickled", "bleached", "bamboo", "亞硫酸鹽", "二氧化硫", "果乾", "葡萄乾", "葡萄酒", "醃漬", "筍乾", "金針"),
+        },
+    }
+
+    # Standard 6 Food Groups: per-meal & daily recommended serving ranges
+    SIX_FOOD_GROUPS = {
+        "Whole Grains & Tubers": {"daily": "6-12 servings", "per_meal": "1.5-4.0 servings", "min_meal": 1.0, "max_meal": 4.0},
+        "Soy, Fish, Eggs & Meat": {"daily": "3-8 servings", "per_meal": "1.5-3.0 servings", "min_meal": 1.0, "max_meal": 3.5},
+        "Vegetables": {"daily": "3-5 servings", "per_meal": "1.0-2.5 servings", "min_meal": 1.0, "max_meal": 3.5},
+        "Fruits": {"daily": "2-4 servings", "per_meal": "0-1.5 servings", "min_meal": 0.0, "max_meal": 1.5},
+        "Dairy": {"daily": "1.5-2 cups", "per_meal": "0-1.0 cup", "min_meal": 0.0, "max_meal": 1.5},
+        "Oils, Fats & Nuts": {"daily": "3-7 tsp + 1 nut svg", "per_meal": "1.0-2.5 servings", "min_meal": 0.5, "max_meal": 3.0},
+    }
+
     DEFAULT_MODELS = [
         "gemini-3.5-flash-lite",
         "gemini-3.5-flash",
@@ -100,31 +197,31 @@ class DietaryAdvisor:
     ]
 
     STATUS_MAP = {
-        "red": ("🔴 紅燈（請注意急性禁忌）", "#E53E3E"),
-        "yellow": ("🟡 黃燈（可食用，請控制份量）", "#DD6B20"),
-        "green": ("🟢 綠燈（均衡健康，請安心享用）", "#38A169"),
+        "red": ("🔴 Red Light (Acute Risk - Avoid)", "#E53E3E"),
+        "yellow": ("🟡 Yellow Light (Caution - Control Portion)", "#DD6B20"),
+        "green": ("🟢 Green Light (Safe & Balanced)", "#38A169"),
     }
 
     def __init__(
         self,
         api_key: Optional[str] = None,
         use_ai: bool = True,
-        voice: str = "zh-TW-HsiaoYuNeural",
+        voice: str = "en-US-AvaMultilingualNeural",
         speech_rate: str = "-5%",
         speech_pitch: str = "+0Hz",
         speech_volume: str = "+0%",
         model_candidates: Optional[list[str]] = None,
     ):
         """
-        初始化推論引擎
+        Initialize DietaryAdvisor.
 
-        :param api_key: Google Gemini API Key（未提供且 use_ai=True 時，會自動讀取環境變數 GEMINI_API_KEY）
-        :param use_ai: 是否啟用 Gemini API 即時判斷（False 時強制走本機離線規則庫，不會呼叫網路）
-        :param voice: Edge-TTS 音色，預設 'zh-TW-HsiaoYuNeural'（微軟台灣柔和女聲曉雨）
-        :param speech_rate: 語速調整，預設 '-5%'（自然從容且不拖拍；亦可調為 '-15%' 0.85x）
-        :param speech_pitch: 音高微調，預設 '+0Hz'（維持原聲最自然）
-        :param speech_volume: 音量微調，預設 '+0%'（維持原聲不破音）
-        :param model_candidates: 自訂 Gemini 模型備援順序
+        :param api_key: Google Gemini API Key (auto-reads GEMINI_API_KEY env var if omitted and use_ai=True)
+        :param use_ai: Enable Gemini API real-time evaluation (False forces local offline rule engine)
+        :param voice: Edge-TTS voice, default 'en-US-AvaMultilingualNeural' (natural conversational English)
+        :param speech_rate: Speech rate adjustment, default '-5%' (clear & comfortable; use '-15%' for 0.85x slow mode)
+        :param speech_pitch: Pitch adjustment, default '+0Hz' (natural voice without distortion)
+        :param speech_volume: Volume adjustment, default '+0%'
+        :param model_candidates: Optional list of Gemini model fallbacks
         """
         self.use_ai = use_ai
         self.api_key = (api_key if api_key is not None else os.getenv("GEMINI_API_KEY")) if use_ai else None
@@ -138,12 +235,16 @@ class DietaryAdvisor:
         if self.use_ai and self.api_key:
             try:
                 from google import genai
-                self.genai_client = genai.Client(api_key=self.api_key)
+                from google.genai import types
+                self.genai_client = genai.Client(
+                    api_key=self.api_key,
+                    http_options=types.HttpOptions(timeout=20_000),
+                )
             except Exception as e:
-                print(f"[警告] 初始化 Gemini Client 失敗，將切換至本機規則模式: {e}")
+                print(f"[Warning] Failed to initialize Gemini Client, falling back to local rules: {e}")
 
     # =========================================================================
-    # 輸入正規化（兼容組員 B/C 各種格式與真實世界純文字菜名）
+    # Input Normalization & BMI / Daily Standard Helpers
     # =========================================================================
     @staticmethod
     def _normalize_dishes(raw_dishes: Any) -> list[dict]:
@@ -180,7 +281,7 @@ class DietaryAdvisor:
 
     @staticmethod
     def _has_condition(conditions: list[str], keywords: tuple[str, ...]) -> bool:
-        return any(any(kw in cond for kw in keywords) for cond in conditions)
+        return any(any(kw in cond.lower() for kw in keywords) for cond in conditions)
 
     @staticmethod
     def _to_number(val: Any) -> Optional[float]:
@@ -192,39 +293,150 @@ class DietaryAdvisor:
         except (TypeError, ValueError):
             return None
 
+    @staticmethod
+    def calculate_bmi(height_cm: Optional[float], weight_kg: Optional[float]) -> tuple[Optional[float], Optional[str]]:
+        """Calculate BMI and standard adult category from height (cm) and weight (kg)."""
+        if not height_cm or not weight_kg or height_cm <= 0 or weight_kg <= 0:
+            return None, None
+        height_m = height_cm / 100.0
+        bmi = round(weight_kg / (height_m ** 2), 1)
+        if bmi < 18.5:
+            category = "Underweight"
+        elif bmi < 25.0:
+            category = "Normal Weight"
+        elif bmi < 30.0:
+            category = "Overweight"
+        else:
+            category = "Obese"
+        return bmi, category
+
+    def build_daily_recommended_intake(
+        self,
+        conditions: list[str],
+        height_cm: Optional[float],
+        weight_kg: Optional[float],
+        bmi: Optional[float],
+        bmi_category: Optional[str],
+    ) -> dict[str, Any]:
+        """
+        Build personalized Adult Daily Recommended Dietary Intake standards
+        combining general adult DRI/WHO baselines, BMI, and chronic conditions.
+        """
+        has_htn = self._has_condition(conditions, ("hypertension", "high blood pressure", "blood pressure", "高血壓", "血壓"))
+        has_ckd = self._has_condition(conditions, ("kidney", "ckd", "renal", "腎臟", "腎病", "洗腎"))
+        has_dm = self._has_condition(conditions, ("diabetes", "diabetic", "blood sugar", "糖尿", "血糖"))
+
+        # Personalized daily calorie target (~25-30 kcal/kg for normal/senior, adjusted for BMI)
+        if weight_kg and weight_kg > 0:
+            if bmi_category == "Underweight":
+                cal_target = int(round(weight_kg * 32 / 50) * 50)
+            elif bmi_category in ("Overweight", "Obese"):
+                cal_target = int(round(weight_kg * 23 / 50) * 50)
+            else:
+                cal_target = int(round(weight_kg * 28 / 50) * 50)
+            cal_target = max(1400, min(2600, cal_target))
+            protein_target = round(weight_kg * (0.7 if has_ckd else 1.0), 1)
+        else:
+            cal_target = self.ADULT_DAILY_STANDARDS["calories_kcal"]
+            protein_target = 45.0 if has_ckd else float(self.ADULT_DAILY_STANDARDS["protein_g"])
+
+        sodium_limit = (
+            self.ADULT_DAILY_STANDARDS["sodium_mg_hypertension"]
+            if (has_htn or has_ckd)
+            else self.ADULT_DAILY_STANDARDS["sodium_mg_general"]
+        )
+        potassium_limit = (
+            self.ADULT_DAILY_STANDARDS["potassium_mg_ckd"]
+            if has_ckd
+            else self.ADULT_DAILY_STANDARDS["potassium_mg_general"]
+        )
+        sugar_limit = 20 if has_dm else self.ADULT_DAILY_STANDARDS["added_sugar_g_max"]
+
+        return {
+            "daily_calories_kcal": cal_target,
+            "daily_protein_g": protein_target,
+            "daily_sodium_limit_mg": sodium_limit,
+            "daily_potassium_mg": potassium_limit,
+            "daily_potassium_is_upper_limit": has_ckd,
+            "daily_added_sugar_limit_g": sugar_limit,
+            "daily_fiber_g": self.ADULT_DAILY_STANDARDS["fiber_g"],
+            "daily_water_ml": self.ADULT_DAILY_STANDARDS["water_ml"],
+            "adult_baseline_calories_kcal": self.ADULT_DAILY_STANDARDS["calories_kcal"],
+            "adult_baseline_sodium_mg": self.ADULT_DAILY_STANDARDS["sodium_mg_general"],
+            "bmi": bmi,
+            "bmi_category": bmi_category,
+            "height_cm": height_cm,
+            "weight_kg": weight_kg,
+        }
+
+    @staticmethod
+    def _default_bmi_advice(bmi: Optional[float], bmi_category: Optional[str]) -> str:
+        if bmi is None or bmi_category is None:
+            return "Add height and weight to unlock personalized BMI calorie and protein guidance."
+        if bmi_category == "Underweight":
+            return f"BMI {bmi} (Underweight): prioritize nutrient-dense meals and quality protein to rebuild strength and prevent muscle loss."
+        if bmi_category == "Normal Weight":
+            return f"BMI {bmi} (Normal Weight): maintain balanced portions with steady protein and vegetables to protect muscle mass."
+        if bmi_category == "Overweight":
+            return f"BMI {bmi} (Overweight): moderate refined carbs and fried foods while keeping lean protein adequate."
+        return f"BMI {bmi} (Obese): reduce excess calories, sugary drinks, and saturated fats while keeping high-fiber veggies and lean protein."
+
     # =========================================================================
-    # 主入口：評估餐點（即時 AI 結構化判斷 + 本機臨床安全護欄）
+    # Main Entry Point: evaluate_meal
     # =========================================================================
     def evaluate_meal(self, elderly_profile: dict, meal_data: dict) -> dict:
         """
-        執行個人化餐點風險評估與語音講稿生成。
+        Evaluate a meal for personalized dietary risks, BMI guidance, daily intake share,
+        and generate a conversational English voice script.
 
         :param elderly_profile:
             {
-                "name": "王阿公",
-                "conditions": ["高血壓", "痛風", ...],  # 支援任意慢性病/過敏原
-                "notes": "可選，如：牙口不好、醫師交代限鉀"
+                "name": "Grandpa Wang",
+                "conditions": ["Hypertension", "Gout"],
+                "height_cm": 165,        # optional
+                "weight_kg": 62,         # optional
+                "notes": "optional notes"
             }
         :param meal_data:
             {
-                "dishes": ["海鮮鍋燒意麵", "鹹蛋苦瓜"]  # 或組員 B/C 提供的詳細 dict 清單
-                "total_calories": 720,     # 選填；未填時由 Gemini 即時估算
-                "total_sodium": 1250,      # 選填
-                "total_potassium": 650,    # 選填（慢性腎臟病關鍵）
-                "total_sugar": 12,         # 選填（糖尿病關鍵）
-                "total_protein": 28,       # 選填（肌少症/腎病關鍵）
+                "dishes": [{"name": "Braised Pork Rice", "portion": "1 bowl"}, ...],
+                "total_calories": 720,   # optional; Gemini estimates if omitted
+                "total_sodium": 1250,    # optional
+                "total_potassium": 520,  # optional
+                "total_sugar": 8.0,      # optional
+                "total_protein": 24.0    # optional
             }
-        :return: 標準化結果 dict（含 overall_status, status_color, dish_assessments, alerts, cautions, praises, sarcopenia_note, speech_text, engine_used 等）
         """
-        name = str(elderly_profile.get("name") or "長輩").strip()
+        name = str(elderly_profile.get("name") or "Friend").strip()
         conditions = self._normalize_conditions(elderly_profile.get("conditions", []))
+        allergies = self._normalize_conditions(elderly_profile.get("allergies", []))
         profile_notes = str(elderly_profile.get("notes") or "").strip()
+
+        height_cm = self._to_number(elderly_profile.get("height_cm"))
+        weight_kg = self._to_number(elderly_profile.get("weight_kg"))
+
+        # Compatibility with Member A's page.py (which may pack height/weight/allergies into `notes`)
+        if height_cm is None and profile_notes:
+            m_h = re.search(r"身高[：:]\s*([0-9]+(?:\.[0-9]+)?)\s*cm", profile_notes, re.IGNORECASE)
+            if m_h:
+                height_cm = self._to_number(m_h.group(1))
+        if weight_kg is None and profile_notes:
+            m_w = re.search(r"體重[：:]\s*([0-9]+(?:\.[0-9]+)?)\s*kg", profile_notes, re.IGNORECASE)
+            if m_w:
+                weight_kg = self._to_number(m_w.group(1))
+        if not allergies and profile_notes:
+            m_a = re.search(r"過敏原[：:]\s*([^。\n]+)", profile_notes)
+            if m_a and "無已知" not in m_a.group(1):
+                allergies = self._normalize_conditions(m_a.group(1))
+
+        bmi, bmi_category = self.calculate_bmi(height_cm, weight_kg)
+        daily_standards = self.build_daily_recommended_intake(conditions, height_cm, weight_kg, bmi, bmi_category)
 
         dishes = self._normalize_dishes(meal_data.get("dishes", []))
         if not dishes:
             return {
                 "overall_level": "yellow",
-                "overall_status": "🟡 黃燈（尚未偵測到菜色）",
+                "overall_status": "🟡 Yellow Light (No Dishes Detected)",
                 "status_color": "#DD6B20",
                 "total_calories": 0,
                 "total_sodium": 0,
@@ -232,13 +444,20 @@ class DietaryAdvisor:
                 "total_sugar": None,
                 "total_protein": None,
                 "is_nutrition_estimated": False,
+                "bmi": bmi,
+                "bmi_category": bmi_category,
+                "bmi_advice": self._default_bmi_advice(bmi, bmi_category),
+                "daily_recommended_intake": daily_standards,
+                "meal_share_of_daily": {"calories_pct": 0.0, "sodium_pct": 0.0},
+                "calorie_balance_status": "too_low",
+                "food_group_assessments": [],
                 "dish_assessments": [],
                 "alerts": [],
-                "cautions": ["尚未輸入或辨識到任何菜色，請重新拍照或輸入菜名。"],
+                "cautions": ["No dishes were detected or entered. Please take a clear photo of your meal or enter dish names."],
                 "praises": [],
-                "sarcopenia_note": "請記得按時進食並攝取足夠蛋白質喔！",
-                "speech_text": f"{name}您好，畫面中目前還沒有看到菜色喔，請再幫我拍一張清楚的餐盤照片吧！",
-                "engine_used": "輸入檢查 (No Dishes Provided)",
+                "sarcopenia_note": "Remember to eat regular meals with adequate protein to maintain muscle strength.",
+                "speech_text": f"Hi {name}, I do not see any dishes on the plate yet. Please take another clear photo of your meal before eating.",
+                "engine_used": "Input Check (No Dishes Provided)",
             }
 
         total_calories = self._to_number(meal_data.get("total_calories"))
@@ -247,7 +466,6 @@ class DietaryAdvisor:
         total_sugar = self._to_number(meal_data.get("total_sugar"))
         total_protein = self._to_number(meal_data.get("total_protein"))
 
-        # 若未提供總鈉量但各道菜有單獨提供 sodium，自動加總
         if total_sodium is None:
             dish_sodiums = [self._to_number(d.get("sodium")) for d in dishes]
             valid_sodiums = [s for s in dish_sodiums if s is not None]
@@ -255,7 +473,7 @@ class DietaryAdvisor:
                 total_sodium = sum(valid_sodiums)
 
         # ---------------------------------------------------------------------
-        # 軌道一：優先使用 Gemini API 進行靈活即時食物風險判斷
+        # Track 1: Gemini Real-Time Structured Clinical Evaluation
         # ---------------------------------------------------------------------
         ai_result: Optional[MealEvaluationSchema] = None
         used_model: Optional[str] = None
@@ -266,6 +484,7 @@ class DietaryAdvisor:
                 ai_result, used_model = self._evaluate_with_gemini(
                     name=name,
                     conditions=conditions,
+                    allergies=allergies,
                     profile_notes=profile_notes,
                     dishes=dishes,
                     total_calories=total_calories,
@@ -273,10 +492,11 @@ class DietaryAdvisor:
                     total_potassium=total_potassium,
                     total_sugar=total_sugar,
                     total_protein=total_protein,
+                    daily_standards=daily_standards,
                 )
             except Exception as e:
                 ai_error = str(e)
-                print(f"[提示] Gemini 即時推論失敗，自動切換至本機規則備案: {e}")
+                print(f"[Info] Gemini real-time evaluation failed, switching to local rule engine: {e}")
 
         if ai_result is not None:
             is_estimated = (total_calories is None) or (total_sodium is None)
@@ -287,25 +507,27 @@ class DietaryAdvisor:
             cautions = [c.strip() for c in ai_result.cautions if c.strip()]
             praises = [p.strip() for p in ai_result.praises if p.strip()]
             dish_assessments = [d.model_dump() for d in ai_result.dish_assessments]
+            bmi_advice = ai_result.bmi_advice.strip() or self._default_bmi_advice(bmi, bmi_category)
             sarcopenia_note = ai_result.sarcopenia_note.strip()
             speech_text = self._clean_speech_text(ai_result.speech_text)
 
-            # 軌道二：套用本機硬性臨床安全護欄（防止任何明確數值超標被漏判）
+            # Track 2: Deterministic Clinical Guardrails
             guard_alerts, guard_cautions = self._apply_clinical_guardrails(
                 conditions=conditions,
+                allergies=allergies,
                 dishes=dishes,
                 total_calories=total_calories,
                 total_sodium=total_sodium,
                 total_potassium=total_potassium,
                 total_sugar=total_sugar,
                 total_protein=total_protein,
+                bmi_category=bmi_category,
                 existing_alerts=alerts,
                 existing_cautions=cautions,
             )
             alerts.extend(guard_alerts)
             cautions.extend(guard_cautions)
 
-            # 嚴格決定最終燈號（安全優先：有紅燈必為紅燈）
             level = ai_result.overall_level
             if alerts or any(d["level"] == "red" for d in dish_assessments):
                 level = "red"
@@ -313,6 +535,10 @@ class DietaryAdvisor:
                 level = "yellow"
 
             overall_status, status_color = self.STATUS_MAP[level]
+            meal_share = self._compute_daily_share(final_calories, final_sodium, total_protein, daily_standards)
+            cal_status = self._classify_calorie_balance(final_calories, daily_standards["daily_calories_kcal"])
+            food_groups = self._enrich_food_groups([fg.model_dump() for fg in ai_result.food_group_assessments])
+
             return {
                 "overall_level": level,
                 "overall_status": overall_status,
@@ -323,37 +549,144 @@ class DietaryAdvisor:
                 "total_sugar": round(total_sugar, 1) if total_sugar is not None else None,
                 "total_protein": round(total_protein, 1) if total_protein is not None else None,
                 "is_nutrition_estimated": is_estimated,
+                "bmi": bmi,
+                "bmi_category": bmi_category,
+                "bmi_advice": bmi_advice,
+                "daily_recommended_intake": daily_standards,
+                "meal_share_of_daily": meal_share,
+                "calorie_balance_status": cal_status,
+                "food_group_assessments": food_groups,
                 "dish_assessments": dish_assessments,
                 "alerts": alerts,
                 "cautions": cautions,
                 "praises": praises,
                 "sarcopenia_note": sarcopenia_note,
                 "speech_text": speech_text,
-                "engine_used": f"Gemini 即時推論 ({used_model}) + 臨床安全護欄",
+                "engine_used": f"Gemini Real-Time ({used_model}) + Clinical Guardrails",
             }
 
         # ---------------------------------------------------------------------
-        # 離線備案：本機規則引擎（無網路 / 關閉 AI / API 失敗時 100% 可運作）
+        # Offline Fallback: Local Rule-Based Engine
         # ---------------------------------------------------------------------
         return self._evaluate_local_fallback(
             name=name,
             conditions=conditions,
+            allergies=allergies,
             dishes=dishes,
             total_calories=total_calories,
             total_sodium=total_sodium,
             total_potassium=total_potassium,
             total_sugar=total_sugar,
             total_protein=total_protein,
+            daily_standards=daily_standards,
             fallback_reason=ai_error,
         )
 
+    @staticmethod
+    def _compute_daily_share(
+        calories: int,
+        sodium: int,
+        protein: Optional[float],
+        daily_standards: dict[str, Any],
+    ) -> dict[str, Optional[float]]:
+        cal_pct = round((calories / daily_standards["daily_calories_kcal"]) * 100, 1) if daily_standards["daily_calories_kcal"] else 0.0
+        sod_pct = round((sodium / daily_standards["daily_sodium_limit_mg"]) * 100, 1) if daily_standards["daily_sodium_limit_mg"] else 0.0
+        pro_pct = (
+            round((protein / daily_standards["daily_protein_g"]) * 100, 1)
+            if (protein is not None and daily_standards["daily_protein_g"])
+            else None
+        )
+        return {
+            "calories_pct": cal_pct,
+            "sodium_pct": sod_pct,
+            "protein_pct": pro_pct,
+        }
+
+    @staticmethod
+    def _classify_calorie_balance(meal_calories: int, daily_calories: int) -> str:
+        """Track 1: Classify single-meal calorie share vs. daily budget (ideal single meal ~20%-45%)."""
+        if daily_calories <= 0:
+            return "balanced"
+        pct = (meal_calories / daily_calories) * 100
+        if pct < 18.0:
+            return "too_low"
+        if pct > 45.0:
+            return "too_high"
+        return "balanced"
+
+    def _enrich_food_groups(self, raw_groups: list[dict]) -> list[dict]:
+        """Ensure all 6 food groups are present with standard daily & per-meal ranges."""
+        by_name = {g["group"]: g for g in raw_groups if g.get("group") in self.SIX_FOOD_GROUPS}
+        enriched: list[dict] = []
+        for group_name, spec in self.SIX_FOOD_GROUPS.items():
+            item = by_name.get(group_name)
+            if item:
+                enriched.append({
+                    "group": group_name,
+                    "estimated_servings": round(float(item.get("estimated_servings", 0.0)), 1),
+                    "recommended_per_meal": spec["per_meal"],
+                    "recommended_daily": spec["daily"],
+                    "status": item.get("status", "balanced"),
+                    "note": item.get("note", ""),
+                })
+            else:
+                enriched.append({
+                    "group": group_name,
+                    "estimated_servings": 0.0,
+                    "recommended_per_meal": spec["per_meal"],
+                    "recommended_daily": spec["daily"],
+                    "status": "too_little" if spec["min_meal"] > 0 else "balanced",
+                    "note": "Not detected in this meal." if spec["min_meal"] > 0 else "Optional per meal; include elsewhere today.",
+                })
+        return enriched
+
+    def _estimate_food_groups_offline(self, dishes: list[dict]) -> list[dict]:
+        """Track 2 Offline Fallback: Classify dishes into the 6 food groups and check portion adequacy."""
+        counts = {g: 0.0 for g in self.SIX_FOOD_GROUPS}
+        kw_map = {
+            "Whole Grains & Tubers": ("rice", "brown rice", "noodle", "vermicelli", "bread", "toast", "congee", "porridge", "sweet potato", "corn", "bento", "飯", "麵", "粥", "吐司", "地瓜", "饅頭"),
+            "Soy, Fish, Eggs & Meat": ("chicken", "pork", "beef", "fish", "sea bass", "shrimp", "egg", "tofu", "soy", "edamame", "meat", "duck", "bento", "雞", "豬", "牛", "魚", "蝦", "蛋", "豆腐", "豆干", "肉"),
+            "Vegetables": ("cabbage", "broccoli", "bok choy", "spinach", "greens", "vegetable", "bitter melon", "seaweed", "leaves", "菜", "花椰菜", "菠菜", "地瓜葉", "苦瓜", "紫菜"),
+            "Fruits": ("banana", "apple", "mango", "starfruit", "kiwi", "fruit", "smoothie", "juice", "香蕉", "蘋果", "芒果", "楊桃", "水果"),
+            "Dairy": ("milk", "cheese", "yogurt", "latte", "milk tea", "奶", "起司", "優格"),
+            "Oils, Fats & Nuts": ("fried", "deep-fried", "stir-fried", "braised", "fatty", "pork belly", "oil", "peanut", "walnut", "sesame", "nut", "炸", "炒", "滷", "控肉", "油", "花生", "堅果", "芝麻"),
+        }
+        for d in dishes:
+            text = (d["name"] + " " + " ".join(str(a) for a in d.get("attributes", []))).lower()
+            portion = str(d.get("portion", "")).lower()
+            mult = 0.5 if ("half" in portion or "半" in portion) else (2.0 if ("large" in portion or "2 " in portion or "大" in portion) else 1.0)
+            for group_name, kws in kw_map.items():
+                if any(k in text for k in kws):
+                    counts[group_name] += 1.5 * mult if group_name in ("Whole Grains & Tubers", "Soy, Fish, Eggs & Meat") else 1.0 * mult
+
+        raw = []
+        for group_name, spec in self.SIX_FOOD_GROUPS.items():
+            val = round(counts[group_name], 1)
+            if val < spec["min_meal"]:
+                status = "too_little"
+                note = f"Below per-meal target ({spec['per_meal']}); add more in this or next meal."
+            elif val > spec["max_meal"]:
+                status = "too_much"
+                note = f"Exceeds per-meal target ({spec['per_meal']}); consider trimming portion."
+            else:
+                status = "balanced"
+                note = f"Within reasonable per-meal range ({spec['per_meal']})."
+            raw.append({
+                "group": group_name,
+                "estimated_servings": val,
+                "status": status,
+                "note": note,
+            })
+        return self._enrich_food_groups(raw)
+
     # =========================================================================
-    # Gemini API 即時結構化營養醫學推論
+    # Gemini Real-Time Structured Evaluation
     # =========================================================================
     def _evaluate_with_gemini(
         self,
         name: str,
         conditions: list[str],
+        allergies: list[str],
         profile_notes: str,
         dishes: list[dict],
         total_calories: Optional[float],
@@ -361,72 +694,94 @@ class DietaryAdvisor:
         total_potassium: Optional[float],
         total_sugar: Optional[float],
         total_protein: Optional[float],
+        daily_standards: dict[str, Any],
     ) -> tuple[MealEvaluationSchema, str]:
         from google.genai import types
 
-        cond_str = "、".join(conditions) if conditions else "無特定慢性病（一般高齡保健與防肌少症）"
+        cond_str = ", ".join(conditions) if conditions else "No specific chronic disease (general senior wellness & sarcopenia prevention)"
+        allergy_str = ", ".join(allergies) if allergies else "None reported"
+
+        bmi_str = (
+            f"{daily_standards['bmi']} ({daily_standards['bmi_category']}, "
+            f"Height: {daily_standards['height_cm']} cm, Weight: {daily_standards['weight_kg']} kg)"
+            if daily_standards["bmi"] is not None
+            else "Not provided"
+        )
+
         nutrition_lines = []
         if total_calories is not None:
-            nutrition_lines.append(f"- 已知總熱量：{int(round(total_calories))} kcal")
+            nutrition_lines.append(f"- Known total calories: {int(round(total_calories))} kcal")
         else:
-            nutrition_lines.append("- 總熱量：未提供，請依台灣常見份量合理估算")
+            nutrition_lines.append("- Total calories: not provided (estimate realistically based on dishes & portions)")
         if total_sodium is not None:
-            nutrition_lines.append(f"- 已知總鈉含量：{int(round(total_sodium))} mg")
+            nutrition_lines.append(f"- Known total sodium: {int(round(total_sodium))} mg")
         else:
-            nutrition_lines.append("- 總鈉含量：未提供，請依台灣常見烹調方式合理估算")
+            nutrition_lines.append("- Total sodium: not provided (estimate realistically based on dishes, sauces & portions)")
         if total_potassium is not None:
-            nutrition_lines.append(f"- 已知總鉀含量：{int(round(total_potassium))} mg")
+            nutrition_lines.append(f"- Known total potassium: {int(round(total_potassium))} mg")
         if total_sugar is not None:
-            nutrition_lines.append(f"- 已知精緻糖量：{total_sugar} g")
+            nutrition_lines.append(f"- Known added sugar: {total_sugar} g")
         if total_protein is not None:
-            nutrition_lines.append(f"- 已知蛋白質：{total_protein} g")
+            nutrition_lines.append(f"- Known protein: {total_protein} g")
 
         dishes_json = json.dumps(dishes, ensure_ascii=False)
 
-        prompt = f"""你是台灣資深臨床營養師與高齡照護專家，正在為「食在安心 CarePlate」智慧飲食守護系統即時評估長輩即將享用的餐點。
-請根據真實台灣飲食與醫學營養知識，**靈活且準確地判斷每一道菜**（不可只依賴標籤，必須根據菜色真實食材、湯汁、調味、烹調法與**實際份量**判斷風險）。
+        prompt = f"""You are a senior clinical dietitian and elder-care specialist for the CarePlate smart dietary safety system.
+Evaluate the user's upcoming meal flexibly and accurately in **English** based on real ingredients, cooking methods, sauces/broth, and **portion sizes** (never rely only on tags).
 
-【長者資料】
-- 稱呼：{name}
-- 病史/特殊狀況：{cond_str}
-- 其他備註：{profile_notes or "無"}
+[User Profile]
+- Name: {name}
+- Chronic Conditions: {cond_str}
+- Food Allergens (Taiwan FDA 11-Allergen Standard): {allergy_str}
+- Height / Weight / BMI: {bmi_str}
+- Care Notes: {profile_notes or "None"}
 
-【本餐菜色與份量資料（可能來自影像辨識或手動輸入）】
+[Adult Daily Recommended Intake Reference for This User]
+- Daily Calorie Target: {daily_standards['daily_calories_kcal']} kcal (general adult baseline: {daily_standards['adult_baseline_calories_kcal']} kcal)
+- Daily Protein Target: {daily_standards['daily_protein_g']} g
+- Daily Sodium Limit: < {daily_standards['daily_sodium_limit_mg']} mg (general adult baseline: < {daily_standards['adult_baseline_sodium_mg']} mg)
+- Daily Potassium Reference: {daily_standards['daily_potassium_mg']} mg ({'upper limit for CKD' if daily_standards['daily_potassium_is_upper_limit'] else 'general target'})
+- Daily Added Sugar Limit: < {daily_standards['daily_added_sugar_limit_g']} g
+- Daily Fiber Target: {daily_standards['daily_fiber_g']} g
+
+[Meal Dishes & Portions]
 {dishes_json}
 
-【營養數據】
+[Provided Meal Nutrition]
 {chr(10).join(nutrition_lines)}
 
-【份量與臨床判斷準則】
-0. ⚖️ **份量加權原則（極重要）**：
-   - 若菜色有標註份量（如 `portion`、`grams` 或菜名中含「半碗、兩大碗、一口、3塊、150g」），**務必依實際份量按比例估算熱量與鈉含量，並動態調整紅黃綠燈等級**（例如：滷肉飯半碗可能為黃燈，兩大碗則是高熱量高鈉紅/重度黃燈；但像腎臟病喝楊桃汁或過敏原，即使只有一口仍為紅燈）。
-   - 若未標註份量，請以台灣長輩一般單人份量（約 1 碗 / 1 小盤）合理估算。
-1. 🔴 紅燈 (alerts / level="red") —— 急性健康禁忌，必須明確勸阻不吃或淺嚐即止：
-   - 痛風：高普林食物（久燉肉湯/火鍋湯底/濃雞湯/動物內臟/帶殼海鮮/小魚乾/發芽豆類/啤酒等）。
-   - 高血壓：高鈉食物（單餐鈉 > 600mg、醃漬物如醬瓜/豆腐乳/鹹蛋/臘肉/滷汁/泡麵/重鹹湯頭等）。
-   - 慢性腎臟病：高鉀食材與濃縮湯汁（濃肉湯/菜湯/生菜蔬果汁/香蕉/奇異果/火龍果/楊桃絕對禁止/高磷加工品/重鹹醬料等）。
-   - 過敏原或特殊禁忌：只要與長者備註或病史衝突即列紅燈。
-2. 🟡 黃燈 (cautions / level="yellow") —— 可食用但需控制份量、去皮去汁或調整進食順序：
-   - 糖尿病：高 GI 精緻澱粉（白粥/滷肉飯/白吐司/麵線/勾芡羹湯）或含糖飲料甜點 → 提醒「先吃青菜與蛋白質，澱粉吃半碗」。
-   - 高血脂：油炸物、肥肉、五花肉、奶油甜點、內臟 → 提醒去皮減油。
-   - 肌少症預防：若整餐熱量低於 350 大卡或缺乏優質蛋白質，必須提醒長輩吃太少容易肌少症無力，建議補充豆魚蛋肉或牛奶（但若合併慢性腎臟病則需提醒適量優質蛋白、不可過量）。
-   - 若單餐熱量超過 800 大卡，提醒份量稍多可分餐或減少飯量。
-3. 🟢 綠燈 (praises / level="green") —— 正面肯定安全健康菜色（深綠蔬菜、清蒸魚/豆腐/雞胸等原型食物、適中熱量），提升長輩成就感。
-4. 【語音朗讀稿 speech_text 嚴格規則 —— 要像真的台灣家人坐在餐桌旁隨口叮嚀，絕對禁止 AI 客服腔與衛教官腔！】：
-   - **絕對禁止出現這些假假的客服／教科書字眼與 TTS 破音語助詞**：「囉」「嚕」「呦」「耶」「呀」「您好呀」「平安呀」「把關」「值得稱讚」「安心享用」「胃口大開」「身體健康」「用餐愉快」「纖維質」「膳食纖維」「營養均衡」「精緻澱粉」「普林」「高鈉」「血糖飆升」「營養師建議」「對身體造成負擔」。特別注意：**絕對不可出現「囉」這個字**（請一律改用「了」）。
-   - **改用台灣人平常在家講的大白話**：
-     * 把「普林高容易痛風」改成「湯太濃了，喝了怕你腳會痛」。
-     * 把「鈉含量過高影響血壓」改成「這個有點太鹹，吃了血壓容易衝上去」。
-     * 把「高GI影響血糖」改成「飯吃太多血糖容易高，先吃半碗就好」。
-     * 把「高纖蔬菜值得稱讚」改成「這盤青菜很清爽，可以先多夾一點」。
-   - **針對語音合成 (TTS) 的自然斷句技巧**：
-     * 每一小句控制在 **5～12 個字**，多用「，」和「。」讓聲音自然停頓換氣。
-     * **全文最多只能用 0～1 個驚嘆號「！」**（太多驚嘆號會讓語音引擎講話像假掰的廣播主持人），盡量用句號「。」收尾，語氣才會平實溫暖。
-     * 總字數精簡在 **55～85 字**（短而精準，像家人真的會說的話）。
-     * **禁止**任何 Markdown 符號、括號、數字清單或表情符號。
-   - **正確語氣範例（請模仿這種自然真實感，不要照抄菜名）**：
-     * 紅燈範例：「{name}，要吃飯了。今天這盤高麗菜很清淡，可以先多夾一點。不過那碗雞湯太濃又太鹹了，喝了怕你腳會痛、血壓也會上去，今天先不要喝好不好。滷肉飯吃半碗就好，你慢慢吃喔。」
-     * 綠燈範例：「{name}，今天這餐看起來很不錯。蒸魚跟青菜都很清淡，飯的份量也剛剛好，全部都可以放心吃。趁熱慢慢吃喔。」
+[Two-Track Portion & Balance Evaluation Rules]
+0. **Track 1 — Total Calorie Budget vs. Daily Target**:
+   - Scale calories and sodium according to `portion` / `grams`. Compare meal calories to `{daily_standards['daily_calories_kcal']} kcal/day` (a balanced single meal is typically ~20%-40% of daily calories).
+   - **Track 2 — Six Food Groups Adequacy (`food_group_assessments`)**:
+     Classify all dishes/ingredients into the 6 standard food groups and estimate servings in this meal (`0.0` if absent), marking each group as `too_little`, `balanced`, or `too_much` against reasonable per-meal ranges:
+     1) `Whole Grains & Tubers` (per meal: 1.5-4.0 servings; 1 bowl rice = ~4 servings, half bowl = 2 servings)
+     2) `Soy, Fish, Eggs & Meat` (per meal: 1.5-3.0 servings; 1 egg or half box tofu or ~35g meat/fish = 1 serving)
+     3) `Vegetables` (per meal: 1.0-2.5 servings; 1 plate ~ 1.5-2 servings)
+     4) `Fruits` (per meal: 0-1.5 servings; 1 whole fruit = 1 serving)
+     5) `Dairy` (per meal: 0-1.0 cup)
+     6) `Oils, Fats & Nuts` (per meal: 1.0-2.5 servings; fried/braised dishes count higher)
+     You MUST include all 6 groups in `food_group_assessments`. If `Soy, Fish, Eggs & Meat` or `Vegetables` is `too_little`, or `Whole Grains`/`Oils, Fats & Nuts` is `too_much`, reflect that in `cautions`!
+   - Note: True allergens or CKD starfruit are ALWAYS `red` regardless of portion size.
+1. **Red Light (`alerts` / `level="red"`) — Acute Risks to Avoid**:
+   - Gout: high-purine foods (simmered meat broth, hotpot soup, organ meats, shellfish, dried fish, beer).
+   - Hypertension: high-sodium items (meal sodium > 600 mg, pickles, salted eggs, cured meats, instant noodles, heavy salty soup/gravy).
+   - Chronic Kidney Disease (CKD): starfruit (neurotoxic, strictly forbidden), high-potassium foods & concentrated broths (meat/veggie soup, banana, kiwi, dragon fruit, smoothies), high-sodium/phosphorus processed items.
+   - **Food Allergens (STRICT RED LIGHT)**: Check every dish for hidden or direct presence of the user's selected allergens across the 11 official categories:
+     (1) Crustaceans & products (shrimp, crab, lobster); (2) Mango & products; (3) Peanuts & products; (4) Milk/goat's milk & products (EXCLUDING lactitol derived from milk/goat's milk); (5) Eggs & products; (6) Tree nuts & products; (7) Sesame & products (including sesame oil/paste); (8) Gluten-containing grains & products (wheat, barley, rye, oats; EXCLUDING glucose syrup, maltodextrin, and distilled alcohol made from grains); (9) Soybeans & products (tofu, soy sauce, soy milk, miso; EXCLUDING highly refined/purified soybean oil/fat, mixed tocopherols & derivatives, phytosterols, phytosterol esters); (10) Fish & products (EXCLUDING fish gelatin used as vitamin/carotenoid carrier or wine fining); (11) Sulfites (>= 10 mg/kg SO2 residue, e.g., dried fruits, wine, pickled/bleached bamboo or vegetables). Any matching allergen MUST be marked `red` even in tiny amounts.
+2. **Yellow Light (`cautions` / `level="yellow"`) — Portion Control & Order**:
+   - Diabetes: high-GI refined carbs or sugary drinks -> advise eating vegetables and protein first and limiting refined carbs.
+   - Hyperlipidemia: fried foods, fatty pork, pastries -> advise removing skin/fat and trimming oil.
+   - BMI & Sarcopenia Awareness:
+     * If Underweight (BMI < 18.5) or meal < 350 kcal or low protein (< 15 g without CKD), remind them not to undereat and suggest extra protein/healthy snacks to prevent muscle loss.
+     * If Overweight/Obese (BMI >= 25) and meal > 750 kcal or high fat/sugar, advise trimming portions of refined starch/fried items while keeping lean protein and veggies.
+3. **Green Light (`praises` / `level="green"`)**:
+   - Praise steamed lean proteins, dark leafy vegetables, whole grains, and balanced calories/sodium.
+4. **Spoken Voice Script (`speech_text`) Rules — MUST sound like a warm, caring family member talking at the dinner table**:
+   - Use **clear, natural, conversational English** with short sentences (6-14 words per sentence) and commas/periods for natural TTS pacing.
+   - Avoid robotic medical jargon (e.g., say "that broth is way too salty and rich, it could raise your blood pressure or trigger joint pain" instead of "excessive sodium and purines").
+   - Start warmly with "{name}", praise any healthy dish first, gently warn about red/yellow items, and end kindly.
+   - Length: **55-95 words**. **NO** markdown (`*`, `#`), bullets, parentheses, or emojis.
 """
 
         last_err = None
@@ -448,187 +803,253 @@ class DietaryAdvisor:
                 last_err = e
                 continue
 
-        raise RuntimeError(f"所有候選 Gemini 模型皆無法完成推論: {last_err}")
+        raise RuntimeError(f"All Gemini candidate models failed: {last_err}")
+
+    @classmethod
+    def _resolve_allergen_keys(cls, selected_allergens: list[str]) -> list[str]:
+        """Map user-provided allergen strings/labels/Chinese names to OFFICIAL_11_ALLERGENS keys."""
+        matched_keys: list[str] = []
+        alias_map = {
+            "crustaceans": ("crustacean", "shrimp", "crab", "lobster", "shellfish", "甲殼", "蝦", "蟹"),
+            "mango": ("mango", "芒果"),
+            "peanuts": ("peanut", "花生"),
+            "milk": ("milk", "dairy", "lactose", "羊奶", "牛奶", "乳"),
+            "eggs": ("egg", "蛋"),
+            "tree_nuts": ("tree nut", "nut", "almond", "walnut", "cashew", "堅果"),
+            "sesame": ("sesame", "芝麻"),
+            "gluten": ("gluten", "wheat", "grain", "麩質", "穀物", "麵"),
+            "soybeans": ("soy", "soybean", "大豆", "黃豆"),
+            "fish": ("fish", "魚"),
+            "sulfites": ("sulfite", "sulphite", "sulfur dioxide", "亞硫酸鹽", "二氧化硫"),
+        }
+        for raw in selected_allergens:
+            low = raw.lower()
+            if low in cls.OFFICIAL_11_ALLERGENS and low not in matched_keys:
+                matched_keys.append(low)
+                continue
+            for key, aliases in alias_map.items():
+                if any(a in low for a in aliases) and key not in matched_keys:
+                    matched_keys.append(key)
+        return matched_keys
+
+    @classmethod
+    def _detect_allergens_in_dish(cls, dish_name: str, attrs: list[str], allergen_keys: list[str]) -> list[str]:
+        """Return list of matched allergen labels for a dish, respecting official exemptions."""
+        if not allergen_keys:
+            return []
+        text = (dish_name + " " + " ".join(attrs)).lower()
+        hits: list[str] = []
+        for key in allergen_keys:
+            spec = cls.OFFICIAL_11_ALLERGENS[key]
+            exemptions = spec.get("exemptions", ())
+            if exemptions and any(ex in text for ex in exemptions):
+                continue
+            if any(kw in text for kw in spec["keywords"]):
+                hits.append(spec["label"])
+        return hits
 
     # =========================================================================
-    # 本機臨床安全護欄（確保明確的數值紅線 100% 被守住）
+    # Local Clinical Safety Guardrails
     # =========================================================================
     def _apply_clinical_guardrails(
         self,
         conditions: list[str],
+        allergies: list[str],
         dishes: list[dict],
         total_calories: Optional[float],
         total_sodium: Optional[float],
         total_potassium: Optional[float],
         total_sugar: Optional[float],
         total_protein: Optional[float],
+        bmi_category: Optional[str],
         existing_alerts: list[str],
         existing_cautions: list[str],
     ) -> tuple[list[str], list[str]]:
         extra_alerts: list[str] = []
         extra_cautions: list[str] = []
-        alerts_blob = " ".join(existing_alerts)
-        cautions_blob = " ".join(existing_cautions)
+        alerts_blob = " ".join(existing_alerts).lower()
+        cautions_blob = " ".join(existing_cautions).lower()
 
-        has_htn = self._has_condition(conditions, ("高血壓", "血壓"))
-        has_ckd = self._has_condition(conditions, ("腎臟", "腎病", "洗腎"))
-        has_gout = self._has_condition(conditions, ("痛風", "高尿酸", "尿酸"))
-        has_dm = self._has_condition(conditions, ("糖尿", "高血糖", "血糖"))
-
-        # 1. 高血壓/腎臟病 + 明確總鈉超標
-        if (has_htn or has_ckd) and total_sodium is not None and total_sodium > self.SODIUM_LIMIT_HYPERTENSION:
-            if "鈉" not in alerts_blob and "鹹" not in alerts_blob:
-                extra_alerts.append(
-                    f"【安全護欄】本餐鈉含量達 {int(round(total_sodium))} 毫克，超過單餐 {self.SODIUM_LIMIT_HYPERTENSION} 毫克安全上限，請減少沾醬與湯汁。"
-                )
-
-        # 2. 慢性腎臟病 + 明確總鉀超標
-        if has_ckd and total_potassium is not None and total_potassium > self.POTASSIUM_LIMIT_CKD:
-            if "鉀" not in alerts_blob:
-                extra_alerts.append(
-                    f"【安全護欄】本餐鉀含量達 {int(round(total_potassium))} 毫克，慢性腎臟病長者需嚴防高血鉀風險，請勿飲用菜湯與濃縮湯汁。"
-                )
-
-        # 3. 痛風 + 菜色明確標記高普林
-        if has_gout:
+        # 0. Official 11-Allergen Deterministic Guardrail
+        allergen_keys = self._resolve_allergen_keys(allergies + conditions)
+        if allergen_keys:
             for d in dishes:
-                if d.get("purine") == "高" or "高普林" in d.get("attributes", []):
-                    if d["name"] not in alerts_blob and "普林" not in alerts_blob:
+                attrs = [str(a).lower() for a in d.get("attributes", [])]
+                hits = self._detect_allergens_in_dish(d["name"], attrs, allergen_keys)
+                for label in hits:
+                    if d["name"].lower() not in alerts_blob:
                         extra_alerts.append(
-                            f"【安全護欄】【{d['name']}】屬於高普林餐點，痛風長者建議避免食用以免急性發作。"
+                            f"[Allergen Guardrail] {d['name']} may contain '{label}', which conflicts with your reported food allergy."
                         )
 
-        # 4. 糖尿病 + 明確高糖
-        if has_dm and total_sugar is not None and total_sugar > self.SUGAR_LIMIT_DIABETES:
-            if "糖" not in alerts_blob and "糖" not in cautions_blob:
-                extra_cautions.append(
-                    f"【安全護欄】本餐含糖量達 {total_sugar} 克，糖尿病長者建議減量食用並先吃蔬菜穩定血糖。"
+        has_htn = self._has_condition(conditions, ("hypertension", "high blood pressure", "blood pressure", "高血壓", "血壓"))
+        has_ckd = self._has_condition(conditions, ("kidney", "ckd", "renal", "腎臟", "腎病", "洗腎"))
+        has_gout = self._has_condition(conditions, ("gout", "uric acid", "痛風", "尿酸"))
+        has_dm = self._has_condition(conditions, ("diabetes", "diabetic", "blood sugar", "糖尿", "血糖"))
+
+        if (has_htn or has_ckd) and total_sodium is not None and total_sodium > self.SODIUM_LIMIT_HYPERTENSION:
+            if "sodium" not in alerts_blob and "salt" not in alerts_blob:
+                extra_alerts.append(
+                    f"[Safety Guardrail] Meal sodium ({int(round(total_sodium))} mg) exceeds the {self.SODIUM_LIMIT_HYPERTENSION} mg per-meal limit; avoid broth and extra sauces."
                 )
 
-        # 5. 肌少症防線：熱量或蛋白質明確過低（排除腎病限蛋白）
-        if total_calories is not None and 0 < total_calories < self.CALORIE_MIN_SUGGESTED:
-            if "肌少" not in cautions_blob and "熱量" not in cautions_blob:
-                extra_cautions.append(
-                    f"【安全護欄】本餐總熱量僅約 {int(round(total_calories))} 大卡偏低，長期吃太少易引發肌少症，餐間記得補充點心。"
+        if has_ckd and total_potassium is not None and total_potassium > self.POTASSIUM_LIMIT_CKD:
+            if "potassium" not in alerts_blob:
+                extra_alerts.append(
+                    f"[Safety Guardrail] Meal potassium ({int(round(total_potassium))} mg) exceeds {self.POTASSIUM_LIMIT_CKD} mg; avoid concentrated soups and high-potassium fruits."
                 )
-        if not has_ckd and total_protein is not None and total_protein < self.PROTEIN_MIN_SARCOPENIA:
-            if "蛋白" not in cautions_blob and "肌少" not in cautions_blob:
+
+        if has_gout:
+            for d in dishes:
+                attrs = [str(a).lower() for a in d.get("attributes", [])]
+                if d.get("purine") in ("high", "高") or any("purine" in a or "高普林" in a for a in attrs):
+                    if d["name"].lower() not in alerts_blob and "purine" not in alerts_blob:
+                        extra_alerts.append(
+                            f"[Safety Guardrail] {d['name']} is marked high-purine and should be avoided to prevent a gout flare."
+                        )
+
+        if has_dm and total_sugar is not None and total_sugar > self.SUGAR_LIMIT_DIABETES:
+            if "sugar" not in alerts_blob and "sugar" not in cautions_blob:
                 extra_cautions.append(
-                    f"【安全護欄】本餐蛋白質僅約 {total_protein} 克偏少，建議多搭配豆腐、蛋或清蒸魚預防肌少症。"
+                    f"[Safety Guardrail] Meal sugar ({total_sugar} g) is high; reduce sweet items and eat vegetables first."
+                )
+
+        min_cal = 500 if bmi_category == "Underweight" else self.CALORIE_MIN_SUGGESTED
+        if total_calories is not None and 0 < total_calories < min_cal:
+            if "sarcopenia" not in cautions_blob and "muscle" not in cautions_blob and "calorie" not in cautions_blob:
+                extra_cautions.append(
+                    f"[Safety Guardrail] Meal calories ({int(round(total_calories))} kcal) are low"
+                    + (" for an underweight BMI" if bmi_category == "Underweight" else "")
+                    + "; add a nutritious snack later to prevent muscle loss."
+                )
+
+        if not has_ckd and total_protein is not None and total_protein < self.PROTEIN_MIN_SARCOPENIA:
+            if "protein" not in cautions_blob:
+                extra_cautions.append(
+                    f"[Safety Guardrail] Meal protein ({total_protein} g) is below {self.PROTEIN_MIN_SARCOPENIA} g; add steamed fish, eggs, or tofu to protect muscle mass."
                 )
 
         return extra_alerts, extra_cautions
 
     # =========================================================================
-    # 本機離線規則引擎（無 API / 離線時 100% 可運作的備援方案）
+    # Local Offline Rule-Based Fallback Engine
     # =========================================================================
     def _evaluate_local_fallback(
         self,
         name: str,
         conditions: list[str],
+        allergies: list[str],
         dishes: list[dict],
         total_calories: Optional[float],
         total_sodium: Optional[float],
         total_potassium: Optional[float],
         total_sugar: Optional[float],
         total_protein: Optional[float],
+        daily_standards: dict[str, Any],
         fallback_reason: Optional[str] = None,
     ) -> dict:
-        has_htn = self._has_condition(conditions, ("高血壓", "血壓"))
-        has_ckd = self._has_condition(conditions, ("腎臟", "腎病", "洗腎"))
-        has_gout = self._has_condition(conditions, ("痛風", "高尿酸", "尿酸"))
-        has_dm = self._has_condition(conditions, ("糖尿", "高血糖", "血糖"))
-        has_hl = self._has_condition(conditions, ("高血脂", "血脂", "膽固醇"))
+        has_htn = self._has_condition(conditions, ("hypertension", "high blood pressure", "blood pressure", "高血壓", "血壓"))
+        has_ckd = self._has_condition(conditions, ("kidney", "ckd", "renal", "腎臟", "腎病", "洗腎"))
+        has_gout = self._has_condition(conditions, ("gout", "uric acid", "痛風", "尿酸"))
+        has_dm = self._has_condition(conditions, ("diabetes", "diabetic", "blood sugar", "糖尿", "血糖"))
+        has_hl = self._has_condition(conditions, ("hyperlipidemia", "cholesterol", "high fat", "高血脂", "膽固醇"))
+        allergen_keys = self._resolve_allergen_keys(allergies + conditions)
+
+        bmi = daily_standards.get("bmi")
+        bmi_category = daily_standards.get("bmi_category")
 
         alerts: list[str] = []
         cautions: list[str] = []
         praises: list[str] = []
         dish_assessments: list[dict] = []
 
-        # 擴充常見台灣飲食關鍵字（離線保底）
-        high_purine_kw = ("肉湯", "雞湯", "排骨湯", "火鍋", "內臟", "豬肝", "大腸", "海鮮", "蝦", "蟹", "蛤蜊", "牡蠣", "蚵", "吻仔魚", "小魚乾")
-        high_sodium_kw = ("醬瓜", "豆腐乳", "鹹蛋", "鹹鴨蛋", "臘肉", "香腸", "培根", "泡麵", "滷", "鹹菜", "酸菜", "筍乾", "麻辣", "肉鬆", "醃")
-        high_potassium_kw = ("濃湯", "肉湯", "菜湯", "楊桃", "香蕉", "奇異果", "火龍果", "精力湯", "蔬果汁", "地瓜葉", "菠菜")
-        high_gi_sugar_kw = ("珍奶", "奶茶", "冬瓜茶", "甜湯", "蛋糕", "麵包", "吐司", "白粥", "稀飯", "滷肉飯", "羹", "糖醋", "含糖")
-        high_fat_kw = ("炸", "鹹酥雞", "排骨", "控肉", "爌肉", "豬腳", "三層肉", "五花肉", "肥肉", "臭豆腐")
-        healthy_kw = ("清蒸", "燙", "水煮", "清炒", "青菜", "高麗菜", "花椰菜", "地瓜葉", "菠菜", "空心菜", "鱸魚", "鯛魚", "豆腐", "糙米", "五穀")
+        high_purine_kw = ("broth", "meat soup", "chicken soup", "hotpot", "organ", "liver", "shrimp", "crab", "shellfish", "clam", "oyster", "肉湯", "雞湯", "排骨湯", "火鍋", "內臟", "蝦", "蟹", "海鮮")
+        high_sodium_kw = ("pickle", "salted", "cured", "bacon", "sausage", "ramen", "instant noodle", "braised", "soy sauce", "醬瓜", "豆腐乳", "鹹蛋", "臘肉", "香腸", "泡麵", "滷", "鹹菜", "筍乾", "醃")
+        high_potassium_kw = ("starfruit", "banana", "kiwi", "dragon fruit", "smoothie", "concentrated soup", "broth", "楊桃", "香蕉", "奇異果", "火龍果", "濃湯", "肉湯", "菜湯")
+        high_gi_sugar_kw = ("bubble tea", "milk tea", "soda", "cake", "pastry", "white porridge", "congee", "sweet", "sugar", "珍奶", "奶茶", "甜湯", "蛋糕", "白粥", "滷肉飯", "含糖")
+        high_fat_kw = ("fried", "deep-fried", "pork belly", "fatty", "crispy", "炸", "排骨", "控肉", "豬腳", "五花肉", "肥肉")
+        healthy_kw = ("steamed", "boiled", "blanched", "greens", "cabbage", "broccoli", "spinach", "fish", "sea bass", "tofu", "brown rice", "清蒸", "燙", "水煮", "清炒", "高麗菜", "地瓜葉", "菠菜", "青江菜", "鱸魚", "豆腐", "糙米")
 
         for d in dishes:
             d_name = d["name"]
-            attrs = d.get("attributes", [])
-            purine = d.get("purine", "")
+            d_lower = d_name.lower()
+            attrs = [str(a).lower() for a in d.get("attributes", [])]
+            purine = str(d.get("purine", "")).lower()
             d_sodium = self._to_number(d.get("sodium")) or 0
             d_level = "green"
             reasons: list[str] = []
 
-            if has_gout and (purine == "高" or "高普林" in attrs or any(k in d_name for k in high_purine_kw)):
-                d_level = "red"
-                msg = f"【{d_name}】普林含量較高，容易誘發急性痛風關節炎，建議避免食用或喝湯。"
-                alerts.append(msg)
-                reasons.append("痛風高普林風險")
+            if allergen_keys:
+                hits = self._detect_allergens_in_dish(d_name, attrs, allergen_keys)
+                for label in hits:
+                    d_level = "red"
+                    alerts.append(f"{d_name} may contain allergen '{label}' and must be avoided.")
+                    reasons.append(f"Allergen alert: {label}")
 
-            if has_ckd and ("高鉀" in attrs or "高鈉" in attrs or any(k in d_name for k in high_potassium_kw)):
+            if has_gout and (purine in ("high", "高") or any("purine" in a or "高普林" in a for a in attrs) or any(k in d_lower for k in high_purine_kw)):
                 d_level = "red"
-                msg = f"【{d_name}】可能含高鉀或濃縮湯汁，對慢性腎臟病負擔較大，請避免飲用或食用。"
-                alerts.append(msg)
-                reasons.append("腎臟病高鉀/濃湯禁忌")
+                alerts.append(f"{d_name} is high in purines and may trigger a gout flare; avoid eating or drinking the broth.")
+                reasons.append("High purine risk for gout")
 
-            if has_htn and (d_sodium > 300 or "醃漬物" in attrs or "高鈉" in attrs or any(k in d_name for k in high_sodium_kw)):
+            if has_ckd and (any("potassium" in a or "高鉀" in a or "高鈉" in a for a in attrs) or any(k in d_lower for k in high_potassium_kw)):
                 d_level = "red"
-                msg = f"【{d_name}】屬於較高鈉菜色，高血壓長者建議淺嚐即可、勿淋醬汁或喝湯。"
-                alerts.append(msg)
-                reasons.append("高血壓高鈉風險")
+                alerts.append(f"{d_name} poses a high potassium or toxin risk for chronic kidney disease; please avoid.")
+                reasons.append("CKD potassium/toxin risk")
 
-            if has_dm and ("高GI" in attrs or "含糖" in attrs or any(k in d_name for k in high_gi_sugar_kw)):
+            if has_htn and (d_sodium > 300 or any("sodium" in a or "pickle" in a or "高鈉" in a or "醃漬" in a for a in attrs) or any(k in d_lower for k in high_sodium_kw)):
+                d_level = "red"
+                alerts.append(f"{d_name} is high in sodium and can spike blood pressure; skip or take only a tiny taste.")
+                reasons.append("High sodium risk for hypertension")
+
+            if has_dm and (any("high gi" in a or "sugar" in a or "高gi" in a or "含糖" in a for a in attrs) or any(k in d_lower for k in high_gi_sugar_kw)):
                 if d_level != "red":
                     d_level = "yellow"
-                msg = f"【{d_name}】容易讓血糖上升較快，建議先吃青菜再吃，並控制份量。"
-                cautions.append(msg)
-                reasons.append("糖尿病控糖提醒")
+                cautions.append(f"{d_name} can raise blood sugar quickly; eat vegetables first and limit the portion.")
+                reasons.append("Glycemic control caution")
 
-            if has_hl and ("油炸" in attrs or "高脂" in attrs or any(k in d_name for k in high_fat_kw)):
+            if has_hl and (any("fried" in a or "high fat" in a or "油炸" in a or "高脂" in a for a in attrs) or any(k in d_lower for k in high_fat_kw)):
                 if d_level != "red":
                     d_level = "yellow"
-                msg = f"【{d_name}】油脂較高，高血脂長者建議去皮去油、減少份量。"
-                cautions.append(msg)
-                reasons.append("高血脂控油提醒")
+                cautions.append(f"{d_name} is high in fat; remove skin/excess oil and keep the portion small.")
+                reasons.append("Fat/cholesterol caution")
 
             if d_level == "green":
-                if "高纖" in attrs or "深綠蔬菜" in attrs or "優質蛋白" in attrs or any(k in d_name for k in healthy_kw):
-                    praises.append(f"【{d_name}】清爽少負擔，是很好的健康菜色，可以安心享用！")
-                    reasons.append("清爽原型健康食材")
+                if any("fiber" in a or "protein" in a or "高纖" in a or "蔬菜" in a for a in attrs) or any(k in d_lower for k in healthy_kw):
+                    praises.append(f"{d_name} is light, nutritious, and great for healthy balance.")
+                    reasons.append("Light, nutrient-rich whole food")
                 else:
-                    reasons.append("目前未檢出明顯急性禁忌，適量均衡享用")
+                    reasons.append("No acute risk detected; enjoy in balanced portions")
 
             dish_assessments.append({
                 "name": d_name,
                 "level": d_level,
-                "reason": "；".join(reasons),
+                "reason": "; ".join(reasons),
             })
 
-        # 整餐數值檢驗
         if (has_htn or has_ckd) and total_sodium is not None and total_sodium > self.SODIUM_LIMIT_HYPERTENSION:
-            alerts.append(f"本餐總鈉量約 {int(round(total_sodium))} 毫克，超過單餐 {self.SODIUM_LIMIT_HYPERTENSION} 毫克上限，容易造成血壓升高。")
+            alerts.append(f"Total meal sodium (~{int(round(total_sodium))} mg) exceeds the {self.SODIUM_LIMIT_HYPERTENSION} mg per-meal limit.")
 
         if has_ckd and total_potassium is not None and total_potassium > self.POTASSIUM_LIMIT_CKD:
-            alerts.append(f"本餐總鉀量約 {int(round(total_potassium))} 毫克偏高，慢性腎臟病長者需特別留意。")
+            alerts.append(f"Total meal potassium (~{int(round(total_potassium))} mg) is too high for CKD.")
 
         if has_dm and total_sugar is not None and total_sugar > self.SUGAR_LIMIT_DIABETES:
-            cautions.append(f"本餐精緻糖量約 {total_sugar} 克偏高，請減量食用含糖飲品或甜點。")
+            cautions.append(f"Added sugar (~{total_sugar} g) is high for diabetes; reduce sweet drinks or desserts.")
 
-        sarcopenia_note = "請維持均衡熱量與優質蛋白質攝取，才能維持肌力、預防肌少症喔！"
+        sarcopenia_note = "Maintain balanced calories and quality protein each meal to protect muscle strength."
         if total_calories is not None and total_calories > 0:
-            if total_calories < self.CALORIE_MIN_SUGGESTED:
-                cautions.append(f"本餐總熱量偏低（僅約 {int(round(total_calories))} 大卡），長期吃太少容易引發肌少症，下午記得補充點心喔！")
-                sarcopenia_note = f"本餐熱量僅約 {int(round(total_calories))} 大卡偏低，建議補充豆漿、牛奶或蒸蛋預防肌少症。"
-            elif total_calories > self.CALORIE_MAX_SUGGESTED:
-                cautions.append(f"本餐總熱量偏高（約 {int(round(total_calories))} 大卡），主食米飯或油脂類可以少吃兩口。")
+            min_cal = 500 if bmi_category == "Underweight" else self.CALORIE_MIN_SUGGESTED
+            max_cal = 700 if bmi_category in ("Overweight", "Obese") else self.CALORIE_MAX_SUGGESTED
+            if total_calories < min_cal:
+                cautions.append(f"Total calories (~{int(round(total_calories))} kcal) are low; add a healthy snack later to prevent muscle loss.")
+                sarcopenia_note = f"At ~{int(round(total_calories))} kcal, this meal is light; consider milk, soy milk, or eggs later to prevent sarcopenia."
+            elif total_calories > max_cal:
+                cautions.append(f"Total calories (~{int(round(total_calories))} kcal) are high; consider eating half the rice or skipping fried sides.")
             else:
-                praises.append(f"本餐總熱量適中（約 {int(round(total_calories))} 大卡），能提供足夠體力又不造成負擔！")
+                praises.append(f"Total calories (~{int(round(total_calories))} kcal) are well-balanced for steady energy.")
 
         if not has_ckd and total_protein is not None and total_protein < self.PROTEIN_MIN_SARCOPENIA:
-            cautions.append(f"本餐蛋白質約 {total_protein} 克偏少，建議增加清蒸魚、豆腐或雞蛋以維持肌力。")
-            sarcopenia_note = f"本餐蛋白質約 {total_protein} 克略少，建議多搭配豆魚蛋肉類預防肌少症。"
+            cautions.append(f"Protein (~{total_protein} g) is slightly low; add fish, tofu, or eggs to prevent muscle loss.")
+            sarcopenia_note = f"Protein is ~{total_protein} g; aim for at least {self.PROTEIN_MIN_SARCOPENIA}-20 g per meal to protect muscle mass."
 
         if alerts:
             level = "red"
@@ -639,31 +1060,43 @@ class DietaryAdvisor:
 
         overall_status, status_color = self.STATUS_MAP[level]
 
-        # 組合自然台灣家常口語朗讀文字
-        speech_parts = [f"{name}，要吃飯了。"]
+        speech_parts = [f"Hi {name}, your meal is ready."]
         if praises:
-            speech_parts.append(praises[0].replace("！", "。"))
+            speech_parts.append(praises[0])
         if alerts:
-            speech_parts.append("不過要提醒你一下，" + alerts[0].replace("！", "。"))
+            speech_parts.append("Please watch out: " + alerts[0])
         elif cautions:
-            speech_parts.append("小小提醒一下，" + cautions[0].replace("！", "。"))
-        speech_parts.append("你趁熱慢慢吃喔。")
+            speech_parts.append("Just a small tip: " + cautions[0])
+        speech_parts.append("Enjoy your meal and take your time.")
         speech_text = self._clean_speech_text("".join(speech_parts))
 
-        engine_label = "本機規則引擎 (Local Offline Rule Engine)"
+        engine_label = "Local Offline Rule Engine"
         if fallback_reason:
-            engine_label = "本機規則備案 (AI 暫時不可用，已自動降級)"
+            engine_label = "Local Rule Fallback (AI unavailable)"
+
+        cal_val = int(round(total_calories)) if total_calories is not None else 0
+        sod_val = int(round(total_sodium)) if total_sodium is not None else 0
+        meal_share = self._compute_daily_share(cal_val, sod_val, total_protein, daily_standards)
+        cal_status = self._classify_calorie_balance(cal_val, daily_standards["daily_calories_kcal"])
+        food_groups = self._estimate_food_groups_offline(dishes)
 
         return {
             "overall_level": level,
             "overall_status": overall_status,
             "status_color": status_color,
-            "total_calories": int(round(total_calories)) if total_calories is not None else 0,
-            "total_sodium": int(round(total_sodium)) if total_sodium is not None else 0,
+            "total_calories": cal_val,
+            "total_sodium": sod_val,
             "total_potassium": int(round(total_potassium)) if total_potassium is not None else None,
             "total_sugar": round(total_sugar, 1) if total_sugar is not None else None,
             "total_protein": round(total_protein, 1) if total_protein is not None else None,
             "is_nutrition_estimated": False,
+            "bmi": bmi,
+            "bmi_category": bmi_category,
+            "bmi_advice": self._default_bmi_advice(bmi, bmi_category),
+            "daily_recommended_intake": daily_standards,
+            "meal_share_of_daily": meal_share,
+            "calorie_balance_status": cal_status,
+            "food_group_assessments": food_groups,
             "dish_assessments": dish_assessments,
             "alerts": alerts,
             "cautions": cautions,
@@ -676,21 +1109,12 @@ class DietaryAdvisor:
     @staticmethod
     def _clean_speech_text(text: str) -> str:
         cleaned = text.strip()
-        for ch in ("*", "#", "`", "【", "】", "🔴", "🟡", "🟢", "📢"):
+        for ch in ("*", "#", "`", "[", "]", "🔴", "🟡", "🟢", "📢"):
             cleaned = cleaned.replace(ch, "")
-        # 強制過濾 Edge-TTS 容易念成多音節或顯得假掰的語助詞
-        tts_replacements = {
-            "囉": "了",
-            "嚕": "了",
-            "呦": "喔",
-            "耶": "",
-        }
-        for bad, good in tts_replacements.items():
-            cleaned = cleaned.replace(bad, good)
         return " ".join(cleaned.split())
 
     # =========================================================================
-    # 高齡聽力補償語音合成 (Edge-TTS + 選用 ffmpeg 500Hz~1500Hz EQ 增益)
+    # Senior-Friendly Speech Synthesis (Edge-TTS + optional ffmpeg EQ boost)
     # =========================================================================
     async def generate_voice_async(
         self,
@@ -699,10 +1123,7 @@ class DietaryAdvisor:
         enable_eq: bool = True,
     ) -> str:
         """
-        異步產生高齡聽力補償語音檔（.mp3）
-        - 語速慢速調校（預設 0.85x / -15%）
-        - 溫暖中低頻音高微調（預設 -4Hz）與清晰音量（+10%）
-        - 若系統安裝 ffmpeg 且 enable_eq=True，自動疊加 500Hz~1500Hz 中低頻 EQ 增益
+        Asynchronously synthesize a senior-friendly MP3 audio file via Edge-TTS.
         """
         abs_output = os.path.abspath(output_path)
         os.makedirs(os.path.dirname(abs_output), exist_ok=True)
@@ -724,7 +1145,7 @@ class DietaryAdvisor:
 
     @staticmethod
     def _apply_elderly_eq_ffmpeg(mp3_path: str) -> None:
-        """若部署環境具備 ffmpeg，針對 500Hz~1500Hz 中低頻人聲頻段進行 +4dB 增益。"""
+        """Apply +4dB mid-low frequency boost (500Hz-1500Hz) if ffmpeg is installed."""
         tmp_path = mp3_path + ".eq.mp3"
         try:
             subprocess.run(
@@ -749,7 +1170,7 @@ class DietaryAdvisor:
         enable_eq: bool = True,
     ) -> str:
         """
-        同步包裝函式（支援一般腳本與 Streamlit 等已有 event loop 的環境）
+        Synchronous wrapper for voice generation (safe inside Streamlit or CLI scripts).
         """
         try:
             loop = asyncio.get_running_loop()
