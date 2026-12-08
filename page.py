@@ -89,7 +89,7 @@ def nav(back, next_page=None, next_label='Next →'):
     if a.button('← Back',use_container_width=True): go(back)
     if next_page is not None and c.button(next_label,use_container_width=True): go(next_page)
 
-st.title('🥗 AI Nutrition Assistant')
+st.title('🥗 Nutrition Assistant')
 st.write('Eat smarter, live healthier.')
 if DEMO: st.caption('Prototype — food recognition is simulated. Not a real meal assessment.')
 for i,c in enumerate(st.columns(5),1):
