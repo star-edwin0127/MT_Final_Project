@@ -1,4 +1,4 @@
-# B 組員：食物辨識與重量交接
+# B 組員：食材辨識與重量交接
 
 ```python
 from member_b import recognize_food, build_meal
@@ -20,12 +20,12 @@ else:
 
 - `ok`／`uncertain`：讀取 `dishes` 顯示候選，交給使用者確認或補填。
 - `no_food`／`error`：顯示 `message`，讓使用者換照片或手動輸入。
-- 每個候選包含 `name` 與 `estimated_grams`；估重是數字或 `None`，不是秤重結果。
+- 每個候選包含英文**食材名** `name` 與 `estimated_grams`；估重是數字或 `None`，不是秤重結果。
 - 無效圖片回傳 `status="error"`、`error_code="invalid_image"`。
 
 ## 2. 確認後交給 build_meal
 
-以下是**手動範例數字**，不是照片辨識成果。實際整合時換成使用者已確認的名稱與重量。
+以下是**手動範例數字**，不是照片辨識成果。實際整合時換成使用者已確認的食材名稱與重量。
 
 ```python
 foods = [
@@ -42,7 +42,17 @@ print(meal["total_grams"])  # 360
 
 保留 AI 估重時，該列加上 `"weight_source": "ai_estimate"`，確認後呼叫 `build_meal(foods, source="ai_confirmed")`。使用者輸入或修改重量則用 `user_entered`，這也是省略時的預設值；它不代表一定經過秤重。
 
-`estimated_grams=None` 的項目需要先補填重量。菜名或重量改動後，請重新確認並再次呼叫 `build_meal`。
+`estimated_grams=None` 的項目需要先補填重量。食材名或重量改動後，請重新確認並再次呼叫 `build_meal`。
+
+### 食材名稱方便直接查營養資料
+
+`name` 放單一食材，不放料理名稱。常見單一食材別名會統一，例如 `Scrambled eggs` → `Egg`、`Grilled chicken` → `Chicken`；`Chicken breast`、`Brown rice` 這類有意義的細分名稱會保留。
+
+混合料理如 `Egg fried rice`、`Chicken curry` 需要拆成各個食材，並逐項確認重量。程式不會把整盤炒飯的重量直接當成米飯重量，也不會自行猜各食材比例；無法分辨時請使用者補填。看不見的油、糖、醬料不會被補進結果。
+
+名稱對照只涵蓋程式內列出的常見名稱；其他名稱不會自動翻譯或拆解，仍需人工確認。
+
+重量是盤中食材的重量。營養組員仍需對應資料庫的生／熟狀態；名稱標準化不代表已驗證營養素數值。
 
 ## 3. 後續模組收到的資料
 
@@ -64,7 +74,7 @@ print(meal["total_grams"])  # 360
 
 - **D 飲食建議**：將 `meal` 傳入 `DietaryAdvisor().evaluate_meal(profile, meal)`。
 - **C 營養分析**：取出每項的 `name`、`grams`，組成清單交給 `build_meal_data`。
-- 英文菜名與 C／D 資料庫或關鍵字的對應，需由整合同學確認；D 的離線介面測試不代表英文名稱的判斷效果已驗證。
+- 英文食材名與 C／D 資料庫或關鍵字的對應，需由整合同學確認；D 的離線介面測試不代表英文名稱的判斷效果已驗證。
 
 舊有 `confirm_dishes`、`to_dietary_meal_data`、`to_nutrition_input` 仍保留在 `member_b.integration`，既有串接格式不變。
 

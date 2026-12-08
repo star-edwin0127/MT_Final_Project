@@ -53,8 +53,8 @@ def food_rows(table: list[dict]) -> list[dict]:
 def main() -> None:
     """以下五段就是完整流程；只有第 3 段的按鈕會呼叫 AI。"""
     load_dotenv(Path(__file__).with_name(".env"), override=False)
-    st.set_page_config(page_title="CarePlate | Food recognition", page_icon="🥣")
-    st.title("Food recognition")
+    st.set_page_config(page_title="CarePlate | Ingredient recognition", page_icon="🥣")
+    st.title("Ingredient recognition")
     state = st.session_state
     for key, value in {
         "context": None, "candidates": [], "result": None,
@@ -74,7 +74,7 @@ def main() -> None:
         photo = st.camera_input("Take a photo of the whole meal", key="camera")
     elif mode == "Upload":
         photo = st.file_uploader(
-            "Choose a food photo", type=["jpg", "jpeg", "png", "webp"], key="upload",
+            "Choose a meal photo", type=["jpg", "jpeg", "png", "webp"], key="upload",
         )
     image_bytes = photo.getvalue() if photo is not None else b""
 
@@ -108,7 +108,7 @@ def main() -> None:
         st.caption("No photo is needed for manual entry. Otherwise, add a photo above.")
 
     # 3. 明確按下按鈕才呼叫 API；失敗時顯示真實錯誤，不產生假結果。
-    st.subheader("3. Identify food")
+    st.subheader("3. Identify ingredients")
     configured = bool(
         os.getenv("GEMINI_API_KEY", "").strip() or os.getenv("GOOGLE_API_KEY", "").strip()
     )
@@ -116,25 +116,25 @@ def main() -> None:
         st.info("Manual entry does not send a photo or call AI.")
     else:
         if not configured:
-            st.info("AI recognition is not configured. You can still enter foods manually below.")
+            st.info("AI recognition is not configured. You can still enter ingredients manually below.")
             with st.expander("Configure AI recognition"):
                 st.write("Set GEMINI_API_KEY in member_b/.env, then restart the app.")
         st.caption(
-            "Clicking Identify food sends the prepared photo to Google Gemini. "
+            "Clicking Identify ingredients sends the prepared photo to Google Gemini. "
             "Review its estimates before exporting."
         )
         if st.button(
-            "Identify food", type="primary", key="analyze",
+            "Identify ingredients", type="primary", key="analyze",
             disabled=prepared is None or not configured,
         ):
             reset_results()
-            with st.spinner("Identifying food…"):
+            with st.spinner("Identifying ingredients…"):
                 try:
                     state.result = FoodRecognizer().recognize(prepared).model_dump(mode="json")
                 except Exception:
                     state.result = {
                         "status": "error", "dishes": [],
-                        "message": "Recognition failed. Please retry or enter foods manually.",
+                        "message": "Recognition failed. Please retry or enter ingredients manually.",
                     }
             if state.result["status"] in ("ok", "uncertain"):
                 state.candidates = [
@@ -149,14 +149,17 @@ def main() -> None:
         show_message[state.result["status"]](state.result["message"])
 
     # 4. 表格可增刪列。隱藏欄位由本機建立並鎖定，只用來追蹤重量來源。
-    st.subheader("4. Review food and weight")
-    st.caption("AI-prefilled weights are estimates, not measured. Every food needs a positive weight in grams.")
-    st.caption("Use the table controls to add or remove foods. You can edit any food name or weight.")
+    st.subheader("4. Review ingredients and weight")
+    st.caption("AI-prefilled weights are estimates, not measured. Every ingredient needs a positive weight in grams.")
+    st.caption(
+        "Add one ingredient per row, e.g., Egg, Pork, or Chicken. "
+        "Split mixed dishes and confirm grams for each ingredient."
+    )
     editor_key = f"foods_{state.editor_version}"
     table = st.data_editor(
         state.candidates or [{"Food": "", "Grams": None, "_id": None, "_ai": False}],
         column_config={
-            "Food": st.column_config.TextColumn("Food", required=True),
+            "Food": st.column_config.TextColumn("Ingredient", required=True),
             "Grams": st.column_config.NumberColumn("Grams (g)", min_value=0, required=True),
             "_id": None, "_ai": None,
         },
@@ -171,7 +174,7 @@ def main() -> None:
     if state.confirmed and state.confirmed[0] != snapshot:
         state.confirmed = None
     if st.button(
-        "Confirm foods and weights", type="primary", key="confirm", disabled=not foods,
+        "Confirm ingredients and weights", type="primary", key="confirm", disabled=not foods,
     ):
         try:
             source = "ai_confirmed" if state.result and state.result.get("dishes") else "manual"
@@ -184,10 +187,11 @@ def main() -> None:
     # 5. 只匯出已確認的清單；總重量由共用 integration 計算。
     st.subheader("5. Export the meal")
     if not state.confirmed:
-        st.caption("Confirm the table to see each food, the total weight, and downloads.")
+        st.caption("Confirm the table to see each ingredient, the total weight, and downloads.")
         return
     confirmed = state.confirmed[1]
     meal = to_dietary_meal_data(confirmed)
+    st.caption("Confirmed ingredient names and weights")
     for dish in meal["dishes"]:
         st.text(f"{dish['name']} — {dish['grams']:g} g")
     st.metric("Total weight", f"{meal['total_grams']:g} g")

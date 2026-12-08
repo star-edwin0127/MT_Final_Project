@@ -8,12 +8,12 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class DishCandidate(BaseModel):
-    """A visible food candidate with an optional, unconfirmed photo weight estimate."""
+    """A visible ingredient candidate with an optional, unconfirmed weight estimate."""
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    name: str = Field(min_length=1, max_length=80, description="A short English name for the visible food.")
-    alternatives: list[str] = Field(default_factory=list, max_length=5, description="Alternative English food names when identification is uncertain.")
+    name: str = Field(min_length=1, max_length=80, description="A short English name for one separately visible ingredient, never a recipe, mixed dish, or cooking label.")
+    alternatives: list[str] = Field(default_factory=list, max_length=5, description="Alternative English ingredient names, never recipe or mixed-dish names.")
     visual_notes: str = Field(default="", max_length=300, description="Visible evidence described briefly in English.")
     estimated_grams: float | None = Field(
         default=None,
@@ -21,9 +21,10 @@ class DishCandidate(BaseModel):
         gt=0,
         allow_inf_nan=False,
         description=(
-            "Approximate edible food mass in grams (g), estimated from the photo; "
-            "not a scale measurement. Exclude containers. Use a sensible rounded "
-            "positive number, or null if the visible portion cannot be estimated."
+            "Approximate edible mass of this ingredient alone in grams (g), "
+            "estimated from the photo, not measured on a scale. Never use a whole "
+            "mixed dish's weight for one ingredient. Exclude containers. Use a "
+            "rounded positive number or null when this ingredient cannot be weighed visually."
         ),
     )
 
@@ -61,6 +62,6 @@ class VisionResponse(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, strict=True)
 
     image_is_food: bool
-    can_identify: bool
+    can_identify: bool = Field(description="Whether visible ingredients can be separated and their individual portions reasonably estimated for user review.")
     dishes: list[DishCandidate] = Field(max_length=20)
-    message: str = Field(max_length=300, description="One short English sentence about photo clarity.")
+    message: str = Field(max_length=300, description="One short English sentence about ingredient visibility and whether individual weights need review.")

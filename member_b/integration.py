@@ -1,7 +1,7 @@
 """Validate user-confirmed food names and prepare the B -> C / D handoff.
 
 This module does not estimate weights, nutrition, or medical advice. Every
-exported dish must have a reviewed numeric weight and its source. Call
+exported ingredient must have a reviewed numeric weight and its source.
 ``build_meal`` is the simple entry point for reviewed food rows. The separate
 confirmation and export functions remain available for existing integrations.
 """
@@ -18,6 +18,50 @@ MAX_NAME_LENGTH = 120
 MAX_PORTION_LENGTH = 160
 ALLOWED_SOURCES = frozenset({"manual", "ai_confirmed"})
 ALLOWED_WEIGHT_SOURCES = frozenset({"ai_estimate", "user_entered"})
+
+# Exact single-ingredient aliases only. Unknown ingredient names stay intact.
+_INGREDIENT_ALIASES = {
+    "Egg": ("eggs", "boiled egg", "boiled eggs", "fried egg", "fried eggs", "scrambled egg", "scrambled eggs"),
+    "Chicken": ("grilled chicken", "steamed chicken", "roasted chicken"),
+    "Pork": ("grilled pork", "steamed pork"),
+    "Beef": ("grilled beef", "steamed beef", "roasted beef"),
+    "Fish": ("grilled fish", "steamed fish", "roasted fish"),
+    "Tofu": ("grilled tofu", "steamed tofu", "fried tofu"),
+    "Rice": ("steamed rice", "boiled rice", "cooked rice"),
+    "Brown rice": ("steamed brown rice", "boiled brown rice"),
+    "White rice": ("steamed white rice", "boiled white rice"),
+    "Chicken breast": ("grilled chicken breast", "steamed chicken breast", "roasted chicken breast"),
+    "Chicken thigh": ("grilled chicken thigh", "steamed chicken thigh", "roasted chicken thigh"),
+    "Salmon": ("grilled salmon", "steamed salmon", "roasted salmon"),
+    "Broccoli": ("steamed broccoli", "boiled broccoli"),
+    "Potato": ("potatoes", "boiled potato", "boiled potatoes"),
+    "Carrot": ("carrots", "steamed carrot", "steamed carrots"),
+    "Tomato": ("tomatoes",),
+}
+_MIXED_DISH_NAMES = {
+    "fried rice", "egg fried rice", "chicken fried rice", "pork fried rice",
+    "beef fried rice", "shrimp fried rice", "chicken curry", "curry chicken",
+    "curry rice", "chicken rice", "tomato and egg", "tomato and eggs",
+    "tomato and egg dish", "salad", "chicken salad", "egg salad",
+    "vegetable salad", "fruit salad", "sandwich", "egg sandwich",
+    "chicken sandwich", "pizza", "cheese pizza", "pepperoni pizza",
+}
+
+
+def normalize_ingredient_name(name: str) -> str:
+    """Normalize known ingredient aliases; never split a dish or its weight."""
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("Ingredient name must be non-empty text.")
+    cleaned = " ".join(name.split())
+    key = " ".join(cleaned.casefold().replace("-", " ").replace("&", " and ").split())
+    if key in _MIXED_DISH_NAMES:
+        raise ValueError(
+            "This is a mixed dish. Use separate ingredient rows with individually confirmed weights."
+        )
+    for ingredient, aliases in _INGREDIENT_ALIASES.items():
+        if key == ingredient.casefold() or key in aliases:
+            return ingredient
+    return cleaned
 
 
 def _is_blank(value: object) -> bool:
@@ -132,6 +176,7 @@ def confirm_dishes(rows: list[dict], *, source: str = "manual") -> list[dict]:
             row.get("name"), label="name", row_number=row_number,
             limit=MAX_NAME_LENGTH, required=True,
         )
+        name = normalize_ingredient_name(name)
         portion = _text(
             row.get("portion"), label="portion", row_number=row_number,
             limit=MAX_PORTION_LENGTH, required=False,
