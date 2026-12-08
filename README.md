@@ -31,7 +31,5 @@ result = DietaryAdvisor().evaluate_meal(profile, build_meal_data(items))
 
 # 過敏組員：analyze_dish("白米飯")["ingredients"] -> 資料庫中的正式食材名稱
 ```
-單位：熱量 kcal；蛋白質/脂肪/碳水/纖維/糖 g；鈉/鉀/鈣/磷 mg。
-資料來源：衛生福利部食品藥物管理署「台灣食品成分資料庫」。
 
 單位：熱量 kcal；蛋白質/脂肪/碳水/纖維/糖 g；鈉/鉀/鈣/磷 mg。 資料來源：衛生福利部食品藥物管理署「台灣食品成分資料庫」。
