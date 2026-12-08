@@ -11,15 +11,12 @@ import json
 import os
 # ===== 串接位置 ①：匯入 B、C、D 組員模組 =====
 # B：食物辨識與圖片前處理（待完整 member_b 資料夾到位）
-# from member_b.preprocessing import prepare_image
-# from member_b.recognition import FoodRecognizer
+# from member_b import recognize_food, build_meal
 # C：營養計算（待確認正式檔名及函式名稱）
 # D：飲食分析與語音
 # from dietary_advisor import DietaryAdvisor
-# 目前全部保持註解，避免缺少模組時網頁無法啟動。
 
-# ===== 2. 網頁外觀 =====
-# wide 讓桌面網頁採橫式配置；下方 CSS 統一背景、字體及按鈕樣式。
+# =====  網頁外觀 =====
 st.set_page_config(page_title='AI Nutrition Assistant', page_icon='🥗', layout='wide')
 st.markdown('''<style>
 .stApp {background:#FFFDF7;color:#26382E;}
@@ -38,6 +35,8 @@ ALLERGY_SCOPE = '標示分類例外：牛羊奶來源乳糖醇；穀類來源葡
 FOODS = {'rice':'白飯','chicken':'雞肉','broccoli':'花椰菜','banana':'香蕉','cake':'蛋糕','instant noodles':'泡麵','sausage':'香腸'}
 # B 尚未完成正式辨識：不可將模擬座標當作真實位置
 DEMO = True
+# 測試語音獨立存放，避免在程式中嵌入大量音訊文字。
+TEST_VOICE_PATH = Path(__file__).with_name("test_voice.wav")
 # 單人本機版：健康資料保存在使用者家目錄，不上傳 GitHub
 PROFILE_PATH = Path.home() / '.careplate' / 'preview_profile.json'
 # 只永久保存個人設定，不保存照片、分析結果或語音。
@@ -67,6 +66,9 @@ if 'profile_loaded' not in S:
 # 相容舊版已儲存的疾病名稱。
 old_labels = {'High Blood Pressure':'Hypertension','High Cholesterol':'Hyperlipidemia','Chronic Kidney Disease':'Chronic Kidney Disease (CKD)'}
 S.conditions = [old_labels.get(x, x) for x in S.conditions]
+
+# 舊版第五頁的 session 自動轉到新版第四頁。
+if S.page == 5: S.page = 4
 
 # ===== 4. 共用函式 =====
 # 將個人健康設定寫入本機 JSON，關閉網頁後仍可讀取。
@@ -117,12 +119,12 @@ def nav(back, next_page=None, next_label='Next →'):
     if a.button('← Back',use_container_width=True): go(back)
     if next_page is not None and c.button(next_label,use_container_width=True): go(next_page)
 
-# ===== 5. 共用標題與五頁進度列 =====
+# ===== 5. 共用標題與四頁進度列 =====
 st.title('🥗 Nutrition Assistant')
 st.write('Eat smarter, live healthier.')
-if DEMO: st.caption('UI preview — analysis and voice are not connected.')
-for i,c in enumerate(st.columns(5),1):
-    label=['Profile','Allergies','Photo','Results','Analysis'][i-1]
+if DEMO: st.caption('UI preview — analysis is not connected; voice is a test recording.')
+for i,c in enumerate(st.columns(4),1):
+    label=['Profile','Allergies','Photo','Analysis'][i-1]
     bg='#388E65' if S.page==i else '#E7EDE5'
     fg='white' if S.page==i else '#285943'
     c.markdown(f'<div style="background:{bg};color:{fg};padding:12px;text-align:center;border-radius:10px">{i}. {label}</div>',unsafe_allow_html=True)
@@ -142,7 +144,7 @@ if S.page==1:
         with right:
             st.header('❤️ Health Conditions')
             conditions=choices(['None',*DISEASES],S.conditions,'disease',2)
-            other=st.text_input('Other Health Conditions',S.other_condition)
+            other=""
         submitted=st.form_submit_button('Next: Food Allergies →')
     if submitted:
         if not name.strip() or not valid(conditions,other):
@@ -166,7 +168,7 @@ elif S.page==2:
                     if st.checkbox(label,value=label in S.allergies,key=f'allergy_{i}'):
                         selected.append(label)
                     st.caption(zh)
-        other=st.text_input('Other Allergies / 其他過敏原',S.other_allergy)
+        other=""
         if none: selected.append('None')
         st.caption('A photo cannot confirm ingredients, sulfite levels or cross-contact.')
         st.caption('Your health profile is saved locally on this computer for future meals. Use only on a private computer.')
@@ -226,58 +228,47 @@ elif S.page==3:
         except Exception:
             st.error('Invalid image.')
 
-# 第四頁：簡單結果與語音
+# 第四頁：完整分析，橫式三欄
 elif S.page==4:
     if not S.result or not S.photo: go(3)
-    st.header('Your Meal Results')
-    left,right=st.columns([1.6,1],gap='large')
-    with left:
-        # ===== 串接位置 ③：B 的座標 + D 的警示 =====
-        # 待確認座標與照片尺寸一致，並正確配對食物後，再繪製紅圈。
-        st.image(image_from_photo(),use_container_width=True)
-        st.caption('Food annotations will appear here after integration.')
-    with right:
-        st.subheader('💡 Dietary Reminder')
-        # D：從 S.result 取得飲食警示，顯示於此。
-        st.info('Dietary reminders will appear here.')
-        # D：接入語音生成函式後啟用按鈕，使用 st.audio 播放。
-        st.button('🔊 Listen to Advice',use_container_width=True,disabled=True)
-        if st.button('View Full Analysis →',use_container_width=True): go(5)
-    a,b,c=st.columns([1,2,1])
-    if a.button('← Back'): go(3)
-    if c.button('Scan Another Meal'): reset(); go(3)
-
-# 第五頁：完整營養與飲食分析
-elif S.page==5:
-    if not S.result: go(3)
-    # ===== 串接位置 ④：顯示 C 的營養數據及 D 的完整分析 =====
-    # 正式串接後依回傳格式調整欄位；目前維持空白預覽。
     r=S.result
     st.header('📋 Full Nutrition Analysis')
     st.caption('UI preview — no analysis has been performed.')
-    left,right=st.columns([1,1.2],gap='large')
+    left,middle,right=st.columns([1,1,1],gap='large')
     with left:
+        st.subheader('Meal Photo')
+        # ===== 串接位置 ③：B 的座標 + D 的警示 =====
+        # 確認座標與照片尺寸一致後，再繪製紅圈。
+        st.image(image_from_photo(),use_container_width=True)
+        st.caption('Food annotations will appear here after integration.')
         st.subheader('Personal Profile')
         st.write(f'{S.name} | {S.age} years | {S.height} cm | {S.weight} kg')
-        st.write('Health Conditions: '+', '.join(S.conditions+[S.other_condition] if S.other_condition else S.conditions))
-        st.write('Food Allergies: '+', '.join(S.allergies+[S.other_allergy] if S.other_allergy else S.allergies))
+        st.write('Health Conditions: '+', '.join(S.conditions))
+        st.write('Food Allergies: '+', '.join(S.allergies))
+    with middle:
+        # ===== 串接位置 ④：C 的營養數據及 D 的飲食提醒 =====
         st.subheader('Nutrition Summary')
         cols=st.columns(2)
         for i,(label,key,unit) in enumerate([('Calories','total_calories','kcal'),('Sodium','total_sodium','mg'),('Protein','total_protein','g'),('Sugar','total_sugar','g'),('Potassium','total_potassium','mg')]):
             v=r.get(key)
-            if key in ('total_calories','total_sodium') and not r.get('is_nutrition_estimated'): v=None
             cols[i%2].metric(label,'N/A' if v is None else f'{v} {unit}')
         st.caption('Nutrition data will appear after integration.')
-        st.subheader('Muscle Health'); st.write('—')
+        st.divider()
+        st.subheader('💡 Dietary Reminder')
+        st.info('Dietary advice will appear here.')
+        # D：正式串接後，以 generate_voice 取代內嵌測試語音。
+        if st.button('🔊 Listen to Advice',use_container_width=True):
+            if TEST_VOICE_PATH.is_file():
+                S.audio = TEST_VOICE_PATH.read_bytes()
+            else:
+                st.info("Test voice is not available. Place test_voice.wav next to app.py.")
+        if S.audio:
+            st.audio(S.audio,format='audio/wav')
+            st.caption('Test voice only — not personalized advice.')
     with right:
-        st.subheader('Food Assessment')
-        st.info('Food assessment will appear here.')
-        st.subheader('Important Warnings')
-        st.write('—')
-        st.subheader('Dietary Cautions')
-        st.write('—')
-        st.subheader('Positive Suggestions')
-        st.write('—')
+        # D：正式串接後在此顯示飲食建議。
+        st.subheader(' Suggestions')
+        st.info('Suggestions will appear here.')
     a,b,c=st.columns([1,2,1])
-    if a.button('← Back to Results'): go(4)
+    if a.button('← Back to Photo'): go(3)
     if c.button('Scan Another Meal'): reset(); go(3)
