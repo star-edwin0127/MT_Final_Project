@@ -46,7 +46,7 @@ def find_column(columns, keywords):
 
 
 def load_foods(csv_path):
-    df = pd.read_csv(csv_path, encoding="utf-8-sig")
+    df = pd.read_csv(csv_path, encoding="utf-8-sig", skiprows=1)
     out = pd.DataFrame()
     for key, kws in COLUMN_KEYWORDS.items():
         col = find_column(df.columns, kws)
