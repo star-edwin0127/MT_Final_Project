@@ -2,8 +2,10 @@
 nutrition.py —— 營養分析模組（我負責的部分）
 功能：查詢食物、計算熱量與各項營養素、貼標籤、轉成組員 D 的 meal_data 格式。
 
+輸入：組員 B 已把菜色拆成食材，格式 {"name": "豬肉", "portion": "150g"}（份量為字串）
+
 標記說明：
-  【待：影像辨識組員】 需要負責辨識的組員確認輸入格式
+  【待：影像辨識組員】 需要負責辨識的組員確認
   【待：過敏組員】     需要過敏組員確認/串接
   【待：組員D】        需要建議引擎組員確認
   【待：介面組員】     需要介面組員確認
@@ -23,7 +25,8 @@ NUTRIENTS = ["calories", "protein", "fat", "sat_fat", "carb", "fiber",
 # 單位：calories=kcal、protein/fat/sat_fat/carb/fiber/sugar=g、sodium/potassium/calcium/phosphorus=mg
 # 與組員 D 的 total_calories(kcal)/total_sodium(mg)/total_potassium(mg)/total_sugar(g)/total_protein(g) 一致
 
-# 若辨識組員只給菜名、沒有克數，且資料庫也沒有該菜的 recipe，預設用這個份量
+# B 的 portion 解析不出克數（例如「半碗」）或沒給時，預設用這個份量
+# 【待：影像辨識組員】B 的 portion 是否一定是「數字+g」？若會出現「半碗」等，要約定換算方式
 # 【待：全組討論】預設份量要怎麼定？
 DEFAULT_GRAMS = 100
 
@@ -63,7 +66,8 @@ def search_food(keyword: str, limit: int = 10) -> list[str]:
 
 
 def find_food(name: str) -> Optional[sqlite3.Row]:
-    """比對順序：完全相同 > 開頭相同 > 包含 > 俗名；同順位取名稱最短者"""
+    """比對順序：完全相同 > 開頭相同 > 包含 > 俗名；同順位取名稱最短者
+    【待：影像辨識組員】B 給的食材名稱要盡量接近食藥署名稱（中文），對不上就會變成 not_found"""
     patterns = [("name = ?", name), ("name LIKE ?", f"{name}%"),
                 ("name LIKE ?", f"%{name}%"), ("alias_name LIKE ?", f"%{name}%")]
     with _connect() as conn:
@@ -76,40 +80,16 @@ def find_food(name: str) -> Optional[sqlite3.Row]:
     return None
 
 
-def get_recipe(dish: str) -> list[tuple[str, float]]:
-    """菜名 -> [(食材, 克數)]；找不到回傳 []"""
-    with _connect() as conn:
-        rows = conn.execute(
-            "SELECT ingredient, grams FROM dish_recipe WHERE dish = ?", (dish,)).fetchall()
-        if not rows:  # 辨識名稱可能較長，例如「招牌滷肉飯」包含「滷肉飯」
-            keys = conn.execute(
-                "SELECT DISTINCT dish FROM dish_recipe WHERE ? LIKE '%' || dish || '%' "
-                "ORDER BY LENGTH(dish) DESC LIMIT 1", (dish,)).fetchone()
-            if keys:
-                rows = conn.execute(
-                    "SELECT ingredient, grams FROM dish_recipe WHERE dish = ?",
-                    (keys["dish"],)).fetchall()
-    return [(r["ingredient"], float(r["grams"])) for r in rows]
-
-
-def is_high_purine(*names: str) -> bool:
-    """菜名或食材名含高普林關鍵字 -> True（給組員 D 的痛風判斷）"""
-    with _connect() as conn:
-        kws = [r["keyword"] for r in conn.execute("SELECT keyword FROM high_purine")]
-    return any(kw in n for kw in kws for n in names if n)
-
-
 # =============================================================================
 # 輸入解析
 # =============================================================================
 def parse_item(item: Any) -> tuple[str, Optional[float]]:
     """
-    把各種輸入格式統一成 (菜名, 克數或None)。支援：
-      "滷肉飯"                              只有菜名
-      ("滷肉飯", 200)                       菜名 + 克數
-      {"name": "滷肉飯", "grams": 200}      dict
-      {"name": "滷肉飯", "portion": "150g"} 份量字串
-    【待：影像辨識組員】確認實際會傳哪一種格式；若與上面不同，只需改這個函式
+    把輸入統一成 (食材名, 克數或None)。主要格式（B 的輸出）：
+      {"name": "豬肉", "portion": "150g"}
+    也相容：
+      "豬肉"、("豬肉", 150)、{"name": "豬肉", "grams": 150}
+    portion 解析不出數字+g/克/公克時，克數回傳 None（之後會用預設份量並標記為估計值）
     """
     if isinstance(item, str):
         return item.strip(), None
@@ -121,7 +101,7 @@ def parse_item(item: Any) -> tuple[str, Optional[float]]:
         grams = item.get("grams")
         if grams in (None, "") and item.get("portion"):
             m = re.search(r"(\d+(?:\.\d+)?)\s*(?:g|克|公克)", str(item["portion"]), re.I)
-            grams = m.group(1) if m else None   # 「半碗」「兩大碗」等 -> 先不解析，交給預設份量
+            grams = m.group(1) if m else None
         return name, float(grams) if grams not in (None, "") else None
     raise ValueError(f"無法解析的輸入：{item!r}")
 
@@ -144,53 +124,26 @@ def _nutrients_of(row, grams: float) -> tuple[dict, list[str]]:
 
 def analyze_dish(name: str, grams: Optional[float] = None) -> dict:
     """
-    分析單一菜色，回傳：
-      {name, matched, source("recipe"/"db"/None), grams, nutrients, missing, ingredients}
-    ingredients 給【待：過敏組員】做過敏原比對用（食材名稱清單）
+    分析單一食材，回傳：
+      {name, matched, grams, grams_estimated, nutrients, missing, ingredients}
+    grams_estimated=True 表示克數是用預設值（DEFAULT_GRAMS）估的
+    ingredients 給【待：過敏組員】做過敏原比對用（資料庫中比對到的正式名稱）
     """
-    total = {n: 0.0 for n in NUTRIENTS}
-    missing_all: set[str] = set()
-
-    # 1) 先查 recipe（複合菜色，如滷肉飯）
-    recipe = get_recipe(name)
-    if recipe:
-        base = sum(g for _, g in recipe)
-        scale = (grams / base) if grams else 1.0
-        used, ingredients = 0.0, []
-        for ing, g in recipe:
-            row = find_food(ing)
-            if row is None:
-                continue
-            nut, miss = _nutrients_of(row, g * scale)
-            for n in NUTRIENTS:
-                total[n] += nut[n]
-            missing_all.update(miss)
-            used += g * scale
-            ingredients.append(row["name"])
-        if ingredients:
-            return {"name": name, "matched": True, "source": "recipe",
-                    "grams": round(used, 1),
-                    "nutrients": {k: round(v, 2) for k, v in total.items()},
-                    "missing": sorted(missing_all), "ingredients": ingredients}
-
-    # 2) 再查單一食材
     row = find_food(name)
-    if row is not None:
-        g = grams or DEFAULT_GRAMS
-        nut, miss = _nutrients_of(row, g)
-        return {"name": name, "matched": True, "source": "db", "grams": g,
-                "nutrients": {k: round(v, 2) for k, v in nut.items()},
-                "missing": miss, "ingredients": [row["name"]]}
-
-    # 3) 查不到
-    return {"name": name, "matched": False, "source": None, "grams": grams,
-            "nutrients": None, "missing": [], "ingredients": []}
+    if row is None:
+        return {"name": name, "matched": False, "grams": grams, "grams_estimated": False,
+                "nutrients": None, "missing": [], "ingredients": []}
+    g = grams or DEFAULT_GRAMS
+    nut, miss = _nutrients_of(row, g)
+    return {"name": name, "matched": True, "grams": g, "grams_estimated": grams is None,
+            "nutrients": {k: round(v, 2) for k, v in nut.items()},
+            "missing": miss, "ingredients": [row["name"]]}
 
 
 def calc_meal(items: list) -> dict:
     """
-    整餐加總。items 格式見 parse_item。
-    回傳 {"total": {...}, "dishes": [analyze_dish結果...], "not_found": [菜名...]}
+    整餐加總。items 為 B 拆出的食材清單（格式見 parse_item）。
+    回傳 {"total": {...}, "dishes": [analyze_dish結果...], "not_found": [食材名...]}
     """
     total = {n: 0.0 for n in NUTRIENTS}
     dishes, not_found = [], []
@@ -221,9 +174,10 @@ def build_meal_data(items: list, allow_partial: bool = False) -> dict:
     """
     產生可直接丟給 DietaryAdvisor.evaluate_meal(profile, meal_data) 的 dict。
 
-    重點：若有菜色查不到，總量會被低估。D 的程式會把 total_* 當成「已知值」而不再估算，
+    重點：若有食材查不到，總量會被低估。D 的程式會把 total_* 當成「已知值」而不再估算，
     所以預設 (allow_partial=False) 此時 total_* 設為 None，讓 D 的 AI 自行估算整餐。
     【待：組員D】確認這個做法（total 為 None 代表「未提供」）是否符合他的預期。
+    【待：組員D】普林：本模組不提供 purine 欄位，痛風判斷由 D 的關鍵字/AI 處理
     """
     meal = calc_meal(items)
     partial = bool(meal["not_found"])
@@ -233,16 +187,12 @@ def build_meal_data(items: list, allow_partial: bool = False) -> dict:
     dishes = []
     for d in meal["dishes"]:
         entry: dict = {"name": d["name"]}
-        if d["grams"]:
+        if d["grams"] and not d["grams_estimated"]:
             entry["portion"] = f"{round(d['grams'])}g"
         if d["matched"]:
             entry["attributes"] = tag_attributes(d["nutrients"])
             if send_totals:   # 部分查不到時不傳單道鈉，避免 D 自動加總出低估值
                 entry["sodium"] = d["nutrients"]["sodium"]
-            if is_high_purine(d["name"], *d["ingredients"]):
-                entry["purine"] = "高"
-        elif is_high_purine(d["name"]):
-            entry["purine"] = "高"
         dishes.append(entry)
 
     def pick(key):
@@ -258,5 +208,6 @@ def build_meal_data(items: list, allow_partial: bool = False) -> dict:
         # 以下為額外欄位，D 會忽略；給介面/報告使用
         "not_found": meal["not_found"],
         "is_partial": partial,
+        "has_estimated_portion": any(d["grams_estimated"] for d in meal["dishes"]),
         "detail": meal,
     }
