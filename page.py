@@ -24,7 +24,7 @@ ALLERGY_SCOPE = '標示分類例外：牛羊奶來源乳糖醇；穀類來源葡
 FOODS = {'rice':'白飯','chicken':'雞肉','broccoli':'花椰菜','banana':'香蕉','cake':'蛋糕','instant noodles':'泡麵','sausage':'香腸'}
 # B 尚未完成正式辨識：不可將模擬座標當作真實位置
 DEMO = True
-# 單人本機版：健康資料保存在使用者家目錄，不上傳 GitHub
+# 單人本機版：健康資料保存在使用者家目錄
 PROFILE_PATH = Path.home() / '.careplate' / 'profile.json'
 PROFILE_KEYS = ('name','age','height','weight','conditions','other_condition','allergies','other_allergy','use_ai')
 S = st.session_state
