@@ -23,7 +23,7 @@ COLUMN_KEYWORDS = {
     "name": ["樣品名稱"],
     "category": ["食品分類"],
     "alias_name": ["俗名"],
-    "calories": ["熱量"],
+    "calories": ["修正熱量"],
     "protein": ["粗蛋白"],
     "fat": ["粗脂肪"],
     "sat_fat": ["飽和脂肪"],
