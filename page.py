@@ -1,274 +1,738 @@
 # ===== 1. 匯入套件與組員模組 =====
-# Streamlit 負責網頁介面；Pillow 負責圖片讀取、旋轉及繪圖。
-import streamlit as st
-from PIL import Image, ImageOps, ImageDraw
-# BytesIO 將上傳的二進位資料轉成可讀取的圖片；Path 管理檔案路徑。
-from io import BytesIO
-from pathlib import Path
-# tempfile、json、os 用於暫存語音及安全替換本機設定檔。
-import tempfile
 import json
 import os
-# ===== 串接位置 ①：匯入 B、C、D 組員模組 =====
-# B：食物辨識與圖片前處理（待完整 member_b 資料夾到位）
-# from member_b import recognize_food, build_meal
-# C：營養計算（待確認正式檔名及函式名稱）
-# D：飲食分析與語音
-# from dietary_advisor import DietaryAdvisor
+import tempfile
+from io import BytesIO
+from pathlib import Path
 
-# =====  網頁外觀 =====
-st.set_page_config(page_title='AI Nutrition Assistant', page_icon='🥗', layout='wide')
+from dotenv import load_dotenv
+from PIL import Image, ImageOps
+import streamlit as st
+import streamlit.components.v1 as components
+
+_ROOT_DIR = Path(__file__).resolve().parent
+load_dotenv(_ROOT_DIR / ".env")
+load_dotenv(_ROOT_DIR / "member_b" / ".env")
+
+from member_b import recognize_food, build_meal
+from nutrition import build_meal_data, build_meal_data_from_b
+from dietary_advisor import DietaryAdvisor
+
+# ===== 2. 高對比高齡友善外觀 + 防止瀏覽器自動翻譯破壞 React DOM (removeChild 錯誤) =====
+st.set_page_config(page_title='CarePlate - AI Nutrition Assistant', page_icon='🥗', layout='wide')
+components.html(
+    """
+    <script>
+      try {
+        const doc = window.parent.document;
+        doc.documentElement.setAttribute('translate', 'no');
+        doc.documentElement.classList.add('notranslate');
+        if (!doc.querySelector('meta[name="google"]')) {
+          const meta = doc.createElement('meta');
+          meta.name = 'google';
+          meta.content = 'notranslate';
+          doc.head.appendChild(meta);
+        }
+      } catch (e) {}
+    </script>
+    """,
+    height=0,
+)
 st.markdown('''<style>
-.stApp {background:#FFFDF7;color:#26382E;}
-.block-container {max-width:1500px;padding-top:2rem;}
-h1,h2,h3 {color:#285943!important;}
-p,label {font-size:18px!important;}
-.stButton button,.stFormSubmitButton button {background:#388E65;color:white;border-radius:12px;min-height:48px;}
+.stApp {
+    background-color: #FFFDF7 !important;
+    color: #1F1A17 !important;
+}
+[data-testid="stDeployButton"],
+[data-testid="stMainMenu"],
+#MainMenu,
+[data-testid="stStatusWidget"],
+[data-testid="stToolbar"] {
+    display: none !important;
+}
+.block-container {max-width: 1400px; padding-top: 2rem;}
+h1, h2, h3, h4 {color: #2B2118 !important; font-weight: 800 !important;}
+p, label, span, div[data-testid="stWidgetLabel"] p, div[data-testid="stMarkdownContainer"] p {
+    color: #1F1A17 !important;
+    font-size: 18px !important;
+}
+div[data-testid="stCaptionContainer"] p {
+    color: #4A3F35 !important;
+    font-size: 15px !important;
+}
+input, textarea, select,
+div[data-baseweb="input"] > div,
+div[data-baseweb="base-input"] > input,
+div[data-baseweb="select"] > div {
+    background-color: #FFFFFF !important;
+    color: #1F1A17 !important;
+    border-color: #4A3F35 !important;
+}
+button[aria-label="Decrement"], button[aria-label="Increment"],
+div[data-testid="stNumberInput"] button {
+    background-color: #EFEAE1 !important;
+    color: #1F1A17 !important;
+    border-color: #4A3F35 !important;
+}
+.stButton button, .stFormSubmitButton button {
+    background-color: #2E6F4E !important;
+    color: #FFFFFF !important;
+    border-radius: 12px !important;
+    min-height: 50px !important;
+    font-weight: 700 !important;
+    border: none !important;
+}
+.stButton button p, .stFormSubmitButton button p {
+    color: #FFFFFF !important;
+}
+section[data-testid="stFileUploaderDropzone"] {
+    background-color: #FFFFFF !important;
+    color: #1F1A17 !important;
+    border: 2px dashed #4A3F35 !important;
+    border-radius: 12px !important;
+}
+section[data-testid="stFileUploaderDropzone"] span,
+section[data-testid="stFileUploaderDropzone"] small,
+section[data-testid="stFileUploaderDropzone"] p,
+section[data-testid="stFileUploaderDropzone"] div {
+    color: #1F1A17 !important;
+}
+section[data-testid="stFileUploaderDropzone"] button {
+    background-color: #2E6F4E !important;
+    color: #FFFFFF !important;
+    border-radius: 8px !important;
+}
+section[data-testid="stFileUploaderDropzone"] button span {
+    color: #FFFFFF !important;
+}
+div[data-testid="stAlert"] {
+    background-color: #EEF4F0 !important;
+    border: 1.5px solid #2E6F4E !important;
+    color: #1F1A17 !important;
+    border-radius: 10px !important;
+}
+div[data-testid="stAlert"] p, div[data-testid="stAlert"] div {
+    color: #1F1A17 !important;
+}
+.bmi-box {
+    background-color: #F4EFE6;
+    border: 2px solid #2B2118;
+    border-left: 8px solid #2E6F4E;
+    padding: 14px 18px;
+    border-radius: 10px;
+    color: #1F1A17;
+    font-size: 20px;
+    font-weight: 700;
+    margin: 10px 0 16px 0;
+}
+.dish-card {
+    padding: 12px 16px;
+    border-radius: 10px;
+    margin-bottom: 8px;
+    border-left: 6px solid;
+    background: #F6F2EA;
+    color: #1F1A17;
+}
 </style>''', unsafe_allow_html=True)
 
-# 中英文對照：疾病及使用者指定的十一類過敏原
-DISEASES = {'Hypertension':'高血壓','Gout':'痛風','Chronic Kidney Disease (CKD)':'慢性腎臟病','Diabetes':'糖尿病','Hyperlipidemia':'高血脂','Fatty Liver':'脂肪肝','GERD':'胃食道逆流','Lactose Intolerance':'乳糖不耐症','Celiac Disease':'乳糜瀉'}
-ALLERGIES = {'🦐 Crustaceans':'甲殼類及其製品','🥭 Mango':'芒果及其製品','🥜 Peanuts':'花生及其製品','🥛 Cow & Goat Milk':'牛奶、羊奶及其製品','🥚 Eggs':'蛋及其製品','🌰 Tree Nuts':'堅果類及其製品','🌱 Sesame':'芝麻及其製品','🌾 Gluten-containing Cereals':'含麩質之穀物及其製品','🫘 Soybeans':'大豆及其製品','🐟 Fish':'魚類及其製品','🧪 Sulfites':'亞硫酸鹽類'}
-# 保存過敏原標示例外及門檻，供 D 模組參考，並非安全判定規則。
-ALLERGY_SCOPE = '標示分類例外：牛羊奶來源乳糖醇；穀類來源葡萄糖漿、麥芽糊精及酒類；大豆高度提煉或純化油脂、混合形式生育醇及衍生物、植物固醇及其酯；魚明膠用作維生素或類胡蘿蔔素載體或酒類澄清用途。亞硫酸鹽標示門檻為終產品二氧化硫殘留每公斤10毫克以上。標示例外不代表個人食用安全。'
-# 將 B 模組回傳的英文菜名轉成 D 模組較容易處理的中文名稱。
-FOODS = {'rice':'白飯','chicken':'雞肉','broccoli':'花椰菜','banana':'香蕉','cake':'蛋糕','instant noodles':'泡麵','sausage':'香腸'}
-# B 尚未完成正式辨識：不可將模擬座標當作真實位置
-DEMO = True
-# 測試語音獨立存放，避免在程式中嵌入大量音訊文字。
-TEST_VOICE_PATH = Path(__file__).with_name("test_voice.wav")
-# 單人本機版：健康資料保存在使用者家目錄，不上傳 GitHub
-PROFILE_PATH = Path.home() / '.careplate' / 'preview_profile.json'
-# 只永久保存個人設定，不保存照片、分析結果或語音。
-PROFILE_KEYS = ('name','age','height','weight','conditions','other_condition','allergies','other_allergy','use_ai')
-# ===== 3. 初始化與讀取個人檔案 =====
-# Session State 在 Streamlit 重跑程式時保留目前頁面及操作資料。
-S = st.session_state
-# 第一次使用才建立預設值；已有資料不覆蓋。
-for k,v in dict(page=1,name='',age=65,height=160.,weight=60.,conditions=[],other_condition='',allergies=[],other_allergy='',use_ai=False,photo=None,version=0,foods=[],result=None,audio=None).items():
-    if k not in S: S[k]=v
+DISEASES = {
+    'Hypertension': 'Hypertension',
+    'Gout': 'Gout',
+    'Chronic Kidney Disease (CKD)': 'Chronic Kidney Disease (CKD)',
+    'Diabetes': 'Diabetes',
+    'Hyperlipidemia': 'Hyperlipidemia',
+    'Fatty Liver': 'Fatty Liver',
+    'GERD': 'GERD',
+    'Lactose Intolerance': 'Lactose Intolerance',
+    'Celiac Disease': 'Celiac Disease',
+}
 
-# 每次開啟新的 Streamlit session，只讀取一次已儲存的檔案
+ALLERGIES = {
+    '🦐 Crustaceans': ('Crustaceans & products (shrimp, crab, lobster)', '甲殼類及其製品'),
+    '🥭 Mango': ('Mango & products', '芒果及其製品'),
+    '🥜 Peanuts': ('Peanuts & products', '花生及其製品'),
+    '🥛 Cow & Goat Milk': ("Milk / goat's milk & products (excl. lactitol)", '牛奶、羊奶及其製品'),
+    '🥚 Eggs': ('Eggs & products', '蛋及其製品'),
+    '🌰 Tree Nuts': ('Tree nuts & products (almond, walnut, cashew, etc.)', '堅果類及其製品'),
+    '🌱 Sesame': ('Sesame & products', '芝麻及其製品'),
+    '🌾 Gluten-containing Cereals': ('Gluten-containing grains & products (excl. glucose syrup, maltodextrin, alcohol)', '含麩質之穀物及其製品'),
+    '🫘 Soybeans': ('Soybeans & products (excl. refined soy oil, tocopherols, phytosterols)', '大豆及其製品'),
+    '🐟 Fish': ('Fish & products (excl. fish gelatin for vitamin/wine use)', '魚類及其製品'),
+    '🧪 Sulfites': ('Sulfites (>= 10 mg/kg SO2 residue: dried fruits, wine, pickled/bleached items)', '亞硫酸鹽類'),
+}
+
+COOKING_METHODS = ('', '煮', '蒸', '煎', '炒', '炸', '滷')
+
+PROFILE_PATH = Path.home() / '.careplate' / 'profile.json'
+PROFILE_KEYS = ('name', 'age', 'height', 'weight', 'conditions', 'other_condition', 'allergies', 'other_allergy', 'use_ai')
+
+# ===== 3. 初始化與讀取個人檔案 =====
+S = st.session_state
+for k, v in dict(
+    page=1, name='', age=65, height=160.0, weight=60.0,
+    conditions=[], other_condition='', allergies=[], other_allergy='',
+    use_ai=True, photos=[], cam_photos=[], removed_upload_ids=set(), version=0,
+    foods=[], rec_status=None, rec_message='',
+    manual_items=[{'name': 'White rice', 'grams': 160.0, 'cooking': '煮'}],
+    meal_data=None, result=None, audio=None,
+).items():
+    if k not in S:
+        S[k] = v
+
 if 'profile_loaded' not in S:
     S.profile_loaded = True
     try:
         saved = json.loads(PROFILE_PATH.read_text(encoding='utf-8'))
-        # 檢查設定欄位是否齊全；若已完成設定，直接進入第三頁。
         if saved.get('name') and all(k in saved for k in PROFILE_KEYS):
-            for k in PROFILE_KEYS: S[k] = saved[k]
-            S.page = 3
-    # 找不到設定檔代表首次使用，維持第一頁。
+            for k in PROFILE_KEYS:
+                S[k] = saved[k]
     except FileNotFoundError:
         pass
     except (OSError, ValueError, TypeError, AttributeError):
         st.warning('Saved profile could not be read. Please set up your profile again.')
 
-# 相容舊版已儲存的疾病名稱。
-old_labels = {'High Blood Pressure':'Hypertension','High Cholesterol':'Hyperlipidemia','Chronic Kidney Disease':'Chronic Kidney Disease (CKD)'}
+old_labels = {
+    'High Blood Pressure': 'Hypertension',
+    'High Cholesterol': 'Hyperlipidemia',
+    'Chronic Kidney Disease': 'Chronic Kidney Disease (CKD)',
+}
 S.conditions = [old_labels.get(x, x) for x in S.conditions]
+if S.page == 5:
+    S.page = 4
 
-# 舊版第五頁的 session 自動轉到新版第四頁。
-if S.page == 5: S.page = 4
 
-# ===== 4. 共用函式 =====
-# 將個人健康設定寫入本機 JSON，關閉網頁後仍可讀取。
+@st.cache_resource
+def get_advisor(use_ai: bool):
+    return DietaryAdvisor(use_ai=use_ai, speech_rate='-8%')
+
+
 def save_profile():
     PROFILE_PATH.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    # 先寫入暫存檔，再原子替換，避免寫入中斷造成資料損毀
     with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=PROFILE_PATH.parent, delete=False) as f:
         temp = Path(f.name)
         try:
-            json.dump({k:S[k] for k in PROFILE_KEYS}, f, ensure_ascii=False, indent=2)
+            json.dump({k: S[k] for k in PROFILE_KEYS}, f, ensure_ascii=False, indent=2)
         except Exception:
-            f.close(); temp.unlink(missing_ok=True); raise
+            f.close()
+            temp.unlink(missing_ok=True)
+            raise
     try:
         os.replace(temp, PROFILE_PATH)
     finally:
         temp.unlink(missing_ok=True)
 
-# 更新頁碼並要求 Streamlit 重新執行，顯示指定頁面。
+
 def go(n):
-    S.page=n
+    S.page = n
     st.rerun()
 
-# 清除上一餐的資料，不清除個人健康設定；版本號更新拍照元件。
+
 def reset():
-    S.photo=None; S.result=None; S.foods=[]; S.audio=None; S.version+=1
+    S.photos = []
+    S.cam_photos = []
+    S.removed_upload_ids = set()
+    S.result = None
+    S.meal_data = None
+    S.foods = []
+    S.rec_status = None
+    S.rec_message = ''
+    S.audio = None
+    S.version += 1
 
-# 讀取照片並依 EXIF 修正方向，再轉成 RGB 格式。
-def image_from_photo():
-    return ImageOps.exif_transpose(Image.open(BytesIO(S.photo))).convert('RGB')
 
-# 通用複選函式：將選項分散到指定欄數，並回傳勾選清單。
-def choices(options, saved, prefix, columns):
-    selected=[]
-    cols=st.columns(columns)
-    for i, option in enumerate(options):
-        with cols[i%columns]:
-            if st.checkbox(option,value=option in saved,key=f'{prefix}_{i}'):
-                selected.append(option)
-    return selected
+def image_from_bytes(raw_bytes: bytes):
+    return ImageOps.exif_transpose(Image.open(BytesIO(raw_bytes))).convert('RGB')
 
-# 至少選一項或填寫其他；None 不可與其他項目同時選擇。
+
 def valid(selected, other):
-    return bool(selected or other.strip()) and not ('None' in selected and (len(selected)>1 or other.strip()))
+    return bool(selected or other.strip()) and not ('None' in selected and (len(selected) > 1 or other.strip()))
 
-# 通用上一頁／下一頁按鈕函式（目前各頁另有自己的按鈕）。
-def nav(back, next_page=None, next_label='Next →'):
-    a,b,c=st.columns([1,2,1])
-    if a.button('← Back',use_container_width=True): go(back)
-    if next_page is not None and c.button(next_label,use_container_width=True): go(next_page)
 
-# ===== 5. 共用標題與四頁進度列 =====
-st.title('🥗 Nutrition Assistant')
+def _has_cjk(text: str) -> bool:
+    return any('\u4e00' <= ch <= '\u9fff' for ch in text)
+
+
+def _lookup_manual_bilingual(name_input: str) -> tuple[str, str]:
+    """Resolve a single EN or ZH food input into (display_en, name_zh) for Member B & C."""
+    cleaned = ' '.join(name_input.strip().split())
+    if _has_cjk(cleaned):
+        # Chinese input: check member_b known English map, else keep safe ASCII placeholder for display_name
+        from member_b.integration import _ENGLISH_NAMES
+        en = _ENGLISH_NAMES.get(cleaned, '')
+        if not en:
+            # Try C's en_alias reverse lookup
+            en = f'Dish ({cleaned})'
+        return en, cleaned
+    # English input: check member_b or C's en_alias table
+    from member_b.integration import _CHINESE_NAMES, normalize_ingredient_name
+    try:
+        norm = normalize_ingredient_name(cleaned)
+    except ValueError:
+        norm = cleaned
+    zh = _CHINESE_NAMES.get(norm, '')
+    if not zh:
+        try:
+            from nutrition import find_food
+            row = find_food(cleaned)
+            if row is not None:
+                zh = row['name']
+        except Exception:
+            pass
+    return norm, zh
+
+
+def run_nutrition_and_safety(food_rows: list[dict], source: str):
+    """Run Member B -> Member C -> Member D pipeline (or direct Member C -> D for manual entry)."""
+    if source == 'manual':
+        manual_items_for_c = []
+        for row in food_rows:
+            raw_name = str(row.get('name') or row.get('name_zh') or '').strip()
+            grams = float(row.get('grams') or 100.0)
+            cooking = str(row.get('cooking') or '').strip()
+            if not raw_name:
+                continue
+            manual_items_for_c.append({
+                'name': raw_name,
+                'portion': f'{grams:g}g',
+                'cooking': cooking,
+            })
+        meal_data = build_meal_data(manual_items_for_c)
+    else:
+        rows_for_b = []
+        cooking_by_key = {}
+        for row in food_rows:
+            en_name = str(row.get('name') or '').strip()
+            zh_name = str(row.get('name_zh') or '').strip()
+            grams = float(row.get('grams') or 100.0)
+            cooking = str(row.get('cooking') or '').strip()
+            if not en_name and not zh_name:
+                continue
+            item = {
+                'name': en_name or zh_name,
+                'grams': grams,
+                'weight_source': row.get('weight_source', 'ai_estimate'),
+            }
+            if zh_name:
+                item['name_zh'] = zh_name
+            if en_name:
+                item['display_name'] = en_name
+            rows_for_b.append(item)
+            if cooking:
+                cooking_by_key[zh_name or en_name] = cooking
+                cooking_by_key[en_name] = cooking
+
+        b_meal = build_meal(rows_for_b, source=source)
+        for d in b_meal['dishes']:
+            c_method = cooking_by_key.get(d['name']) or cooking_by_key.get(d.get('display_name', ''))
+            if c_method:
+                d['cooking'] = c_method
+
+        meal_data = build_meal_data_from_b(b_meal)
+
+    S.meal_data = meal_data
+
+    conditions = [DISEASES[x] for x in S.conditions if x in DISEASES]
+    if S.other_condition:
+        conditions.append(S.other_condition)
+    allergies = [ALLERGIES[x][0] for x in S.allergies if x in ALLERGIES]
+    if S.other_allergy:
+        allergies.append(S.other_allergy)
+
+    profile = {
+        'name': S.name or 'Friend',
+        'conditions': conditions,
+        'allergies': allergies,
+        'height_cm': S.height,
+        'weight_kg': S.weight,
+    }
+    S.result = get_advisor(S.use_ai).evaluate_meal(profile, meal_data)
+    S.audio = None
+
+
+# ===== 4. 共用標題與可點擊的四頁導覽列 =====
+st.title('🥗 CarePlate — AI Nutrition Assistant')
 st.write('Eat smarter, live healthier.')
-if DEMO: st.caption('UI preview — analysis is not connected; voice is a test recording.')
-for i,c in enumerate(st.columns(4),1):
-    label=['Profile','Allergies','Photo','Analysis'][i-1]
-    bg='#388E65' if S.page==i else '#E7EDE5'
-    fg='white' if S.page==i else '#285943'
-    c.markdown(f'<div style="background:{bg};color:{fg};padding:12px;text-align:center;border-radius:10px">{i}. {label}</div>',unsafe_allow_html=True)
+nav_cols = st.columns(4)
+step_labels = ['1. Profile', '2. Allergies', '3. Photo', '4. Results']
+for idx, (col, label) in enumerate(zip(nav_cols, step_labels), start=1):
+    is_current = (S.page == idx)
+    btn_label = f'▶ {label}' if is_current else label
+    disabled = (idx == 4 and not S.result)
+    if col.button(btn_label, key=f'top_nav_{idx}', use_container_width=True, disabled=disabled):
+        S.page = idx
+        st.rerun()
 st.divider()
 
-# 第一頁：個人資料與疾病
-if S.page==1:
-    with st.form('profile'):
-        left,right=st.columns([1,1.2],gap='large')
-        with left:
-            st.header('👤 Personal Information')
-            name=st.text_input('Full Name',S.name)
-            age=st.number_input('Age',1,120,S.age)
-            a,b=st.columns(2)
-            height=a.number_input('Height (cm)',30.,250.,S.height)
-            weight=b.number_input('Weight (kg)',2.,300.,S.weight)
-        with right:
-            st.header('❤️ Health Conditions')
-            conditions=choices(['None',*DISEASES],S.conditions,'disease',2)
-            other=""
-        submitted=st.form_submit_button('Next: Food Allergies →')
-    if submitted:
-        if not name.strip() or not valid(conditions,other):
-            st.warning('Enter your name and select conditions or None (not both).')
+# ===== 第一頁：個人資料與疾病（即時互斥：選 None 自動清除其他疾病與 Other） =====
+if S.page == 1:
+    disease_keys = list(DISEASES.keys())
+
+    def _on_none_cond_change():
+        if st.session_state.get('cond_none_cb'):
+            for i in range(len(disease_keys)):
+                st.session_state[f'disease_{i}'] = False
+            st.session_state['p1_other_cond'] = ''
+
+    def _on_disease_change():
+        if any(st.session_state.get(f'disease_{i}') for i in range(len(disease_keys))) or st.session_state.get('p1_other_cond', '').strip():
+            st.session_state['cond_none_cb'] = False
+
+    if 'cond_none_cb' not in S:
+        S['cond_none_cb'] = ('None' in S.conditions)
+    for i, opt in enumerate(disease_keys):
+        if f'disease_{i}' not in S:
+            S[f'disease_{i}'] = (opt in S.conditions)
+    if 'p1_other_cond' not in S:
+        S['p1_other_cond'] = S.other_condition
+    if any(st.session_state.get(f'disease_{i}') for i in range(len(disease_keys))) or st.session_state.get('p1_other_cond', '').strip():
+        st.session_state['cond_none_cb'] = False
+
+    left, right = st.columns([1, 1.2], gap='large')
+    with left:
+        st.header('👤 Personal Information')
+        name_val = st.text_input('Full Name', value=S.name, key='p1_name')
+        age_val = st.number_input('Age', min_value=1, max_value=120, value=int(S.age), step=1, key='p1_age')
+        a, b = st.columns(2)
+        height_val = a.number_input('Height (cm)', min_value=30.0, max_value=250.0, value=float(S.height), step=0.1, format='%.1f', key='p1_height')
+        weight_val = b.number_input('Weight (kg)', min_value=2.0, max_value=300.0, value=float(S.weight), step=0.1, format='%.1f', key='p1_weight')
+        bmi_val, bmi_cat = DietaryAdvisor.calculate_bmi(height_val, weight_val)
+        if bmi_val is not None:
+            st.markdown(f"<div class='bmi-box'>BMI: {bmi_val} ({bmi_cat})</div>", unsafe_allow_html=True)
+
+    with right:
+        st.header('❤️ Health Conditions')
+        st.checkbox('None', key='cond_none_cb', on_change=_on_none_cond_change)
+        d_cols = st.columns(2)
+        for i, opt in enumerate(disease_keys):
+            with d_cols[i % 2]:
+                st.checkbox(opt, key=f'disease_{i}', on_change=_on_disease_change)
+        other_cond = st.text_input('Other Health Conditions (Optional)', key='p1_other_cond', on_change=_on_disease_change)
+
+    cond_vals = ['None'] if (
+        st.session_state.get('cond_none_cb')
+        and not other_cond.strip()
+        and not any(st.session_state.get(f'disease_{i}') for i in range(len(disease_keys)))
+    ) else [
+        opt for i, opt in enumerate(disease_keys) if st.session_state.get(f'disease_{i}')
+    ]
+
+    _, _, col_next = st.columns([1, 2, 1])
+    if col_next.button('Next: Food Allergies →', type='primary', use_container_width=True):
+        if not name_val.strip() or not valid(cond_vals, other_cond):
+            st.warning('Please enter your name and select at least one condition or None.')
         else:
-            S.name=name.strip(); S.age=age; S.height=height; S.weight=weight
-            S.conditions=conditions; S.other_condition=other.strip(); S.result=None; S.audio=None
+            S.name = name_val.strip()
+            S.age = int(age_val)
+            S.height = float(height_val)
+            S.weight = float(weight_val)
+            S.conditions = cond_vals
+            S.other_condition = other_cond.strip()
+            S.result = None
+            S.audio = None
             go(2)
 
-# 第二頁：十一類過敏原，橫式三欄
-elif S.page==2:
+# ===== 第二頁：十一類過敏原（即時互斥：選無過敏自動清除其他過敏原與 Other） =====
+elif S.page == 2:
+    allergy_keys = list(ALLERGIES.keys())
+
+    def _on_none_allergy_change():
+        if st.session_state.get('allergy_none_cb'):
+            for i in range(len(allergy_keys)):
+                st.session_state[f'allergy_{i}'] = False
+            st.session_state['p2_other_allergy'] = ''
+
+    def _on_allergy_change():
+        if any(st.session_state.get(f'allergy_{i}') for i in range(len(allergy_keys))) or st.session_state.get('p2_other_allergy', '').strip():
+            st.session_state['allergy_none_cb'] = False
+
+    if 'allergy_none_cb' not in S:
+        S['allergy_none_cb'] = ('None' in S.allergies)
+    for i, opt in enumerate(allergy_keys):
+        if f'allergy_{i}' not in S:
+            S[f'allergy_{i}'] = (opt in S.allergies)
+    if 'p2_other_allergy' not in S:
+        S['p2_other_allergy'] = S.other_allergy
+    if any(st.session_state.get(f'allergy_{i}') for i in range(len(allergy_keys))) or st.session_state.get('p2_other_allergy', '').strip():
+        st.session_state['allergy_none_cb'] = False
+
     st.header('⚠️ Food Allergies')
-    st.write('Select all that apply.')
-    with st.form('allergy_profile'):
-        none=st.checkbox('No Known Food Allergies / 無已知食物過敏',value='None' in S.allergies)
-        selected=[]
-        cols=st.columns(3,gap='medium')
-        for i,(label,zh) in enumerate(ALLERGIES.items()):
-            with cols[i%3]:
-                with st.container(border=True):
-                    if st.checkbox(label,value=label in S.allergies,key=f'allergy_{i}'):
-                        selected.append(label)
-                    st.caption(zh)
-        other=""
-        if none: selected.append('None')
-        st.caption('A photo cannot confirm ingredients, sulfite levels or cross-contact.')
-        st.caption('Your health profile is saved locally on this computer for future meals. Use only on a private computer.')
-        use_ai=st.checkbox('Enable Gemini AI analysis',value=False,disabled=True)
-        st.caption('AI integration is not connected. No data is sent to Gemini.')
-        a,b,c=st.columns([1,2,1])
-        back=a.form_submit_button('← Back')
-        submitted=c.form_submit_button('Next: Take a Photo →')
-    if back:
-        S.allergies=selected; S.other_allergy=other; S.use_ai=use_ai; go(1)
-    if submitted:
-        if not valid(selected,other): st.warning('Select allergies or No Known Food Allergies (not both).')
+    st.write('Select all that apply (11 Official Allergen Categories).')
+    st.checkbox('No Known Food Allergies / 無已知食物過敏', key='allergy_none_cb', on_change=_on_none_allergy_change)
+    cols = st.columns(3, gap='medium')
+    for i, (label, (_, zh)) in enumerate(ALLERGIES.items()):
+        with cols[i % 3]:
+            with st.container(border=True):
+                st.checkbox(label, key=f'allergy_{i}', on_change=_on_allergy_change)
+                st.caption(zh)
+    other = st.text_input('Other Food Allergies (Optional)', key='p2_other_allergy', on_change=_on_allergy_change)
+    st.caption('A photo cannot confirm hidden ingredients, sulfite levels, or cross-contact.')
+
+    selected = ['None'] if (
+        st.session_state.get('allergy_none_cb')
+        and not other.strip()
+        and not any(st.session_state.get(f'allergy_{i}') for i in range(len(allergy_keys)))
+    ) else [
+        opt for i, opt in enumerate(allergy_keys) if st.session_state.get(f'allergy_{i}')
+    ]
+
+    _, _, col_next = st.columns([1, 2, 1])
+    if col_next.button('Next: Take a Photo →', type='primary', use_container_width=True):
+        if not valid(selected, other):
+            st.warning('Please select at least one allergy or No Known Food Allergies.')
         else:
-            S.allergies=selected; S.other_allergy=other.strip(); S.use_ai=use_ai
+            S.allergies = selected
+            S.other_allergy = other.strip()
+            S.use_ai = True
             try:
                 save_profile()
             except OSError as e:
                 st.error(f'Unable to save profile: {e}')
             else:
-                reset(); go(3)
+                reset()
+                go(3)
 
-# 第三頁：拍照與上傳
-elif S.page==3:
+# ===== 第三頁：一鍵多圖拍照分析 ＋ 多樣菜中英文手動輸入 =====
+elif S.page == 3:
     st.header('📷 Capture Your Meal')
-    st.write(f'Welcome, {S.name}!')
-    st.caption('Your saved health profile will be used for this meal.')
-    left,right=st.columns([1.5,1],gap='large')
-    with right:
-        method=st.radio('Input method',['Take a Photo','Upload a Photo'],horizontal=True)
-        if method=='Take a Photo': photo=st.camera_input('Take a photo',key=f'camera_{S.version}')
-        else: photo=st.file_uploader('Upload a photo',type=['jpg','jpeg','png'],key=f'upload_{S.version}')
-        if photo is not None and photo.getvalue()!=S.photo:
-            S.photo=photo.getvalue(); S.result=None; S.audio=None
-        if st.button('Retake / Change Photo'):
-            reset(); st.rerun()
-    with left:
-        st.subheader('Meal Preview')
-        if S.photo:
-            try: st.image(image_from_photo(),use_container_width=True)
-            except Exception: st.error('Invalid image.')
-        else: st.info('Your meal photo will appear here.')
-    a,b,c=st.columns([1,2,1])
-    if a.button('Edit Profile'): go(1)
-    if c.button('Analyze My Meal →',disabled=not S.photo):
-        # ===== 串接位置 ②：按下 Analyze My Meal 後執行 =====
-        # B：將 S.photo 傳入圖片前處理及辨識，取得食物名稱、份量及可用座標。
-        #     將辨識結果存入 S.foods；若 B 要求確認份量，須先完成確認。
-        # C：接收 B 的食物資料，計算營養成分；正式輸入輸出格式待確認。
-        # D：接收食物、營養資料及個人設定（S.conditions、S.allergies、
-        #     S.other_condition、S.other_allergy、S.age、S.height、S.weight）。
-        #     將正式分析結果存入 S.result，再呼叫 go(4)。
-        # 目前僅驗證圖片並切換頁面，不執行 AI 分析。
-        try:
-            image_from_photo()
-            S.result = {'preview': True}
-            go(4)
-        except Exception:
-            st.error('Invalid image.')
+    st.write(f'Welcome, **{S.name}**! Choose how to enter your meal, then tap **Analyze My Meal**.')
 
-# 第四頁：完整分析，橫式三欄
-elif S.page==4:
-    if not S.result or not S.photo: go(3)
-    r=S.result
-    st.header('📋 Full Nutrition Analysis')
-    st.caption('UI preview — no analysis has been performed.')
-    left,middle,right=st.columns([1,1,1],gap='large')
-    with left:
-        st.subheader('Meal Photo')
-        # ===== 串接位置 ③：B 的座標 + D 的警示 =====
-        # 確認座標與照片尺寸一致後，再繪製紅圈。
-        st.image(image_from_photo(),use_container_width=True)
-        st.caption('Food annotations will appear here after integration.')
-        st.subheader('Personal Profile')
-        st.write(f'{S.name} | {S.age} years | {S.height} cm | {S.weight} kg')
-        st.write('Health Conditions: '+', '.join(S.conditions))
-        st.write('Food Allergies: '+', '.join(S.allergies))
-    with middle:
-        # ===== 串接位置 ④：C 的營養數據及 D 的飲食提醒 =====
-        st.subheader('Nutrition Summary')
-        cols=st.columns(2)
-        for i,(label,key,unit) in enumerate([('Calories','total_calories','kcal'),('Sodium','total_sodium','mg'),('Protein','total_protein','g'),('Sugar','total_sugar','g'),('Potassium','total_potassium','mg')]):
-            v=r.get(key)
-            cols[i%2].metric(label,'N/A' if v is None else f'{v} {unit}')
-        st.caption('Nutrition data will appear after integration.')
-        st.divider()
-        st.subheader('💡 Dietary Reminder')
-        st.info('Dietary advice will appear here.')
-        # D：正式串接後，以 generate_voice 取代內嵌測試語音。
-        if st.button('🔊 Listen to Advice',use_container_width=True):
-            if TEST_VOICE_PATH.is_file():
-                S.audio = TEST_VOICE_PATH.read_bytes()
+    method = st.radio(
+        'Input method',
+        ['Upload Photos (Multiple Allowed)', 'Take Photos (Multiple Allowed)', 'Manual Entry (Multiple Dishes)'],
+        horizontal=True,
+    )
+
+    if method == 'Manual Entry (Multiple Dishes)':
+        st.caption('Enter each dish in any language (e.g., "White rice", "火雞塞洋蔥起司德國香腸", "Sushi").')
+        for idx, item in enumerate(S.manual_items):
+            col_m1, col_m2, col_m3, col_m4 = st.columns([3, 1.2, 1.2, 0.8])
+            item['name'] = col_m1.text_input(f'Dish {idx + 1} (Any Language)', value=item['name'], key=f'man_name_{idx}')
+            item['grams'] = col_m2.number_input('Grams (g)', min_value=1.0, max_value=5000.0, value=float(item['grams']), step=10.0, format='%.1f', key=f'man_g_{idx}')
+            cook_idx = COOKING_METHODS.index(item['cooking']) if item['cooking'] in COOKING_METHODS else 0
+            item['cooking'] = col_m3.selectbox('Cooking', options=list(COOKING_METHODS), index=cook_idx, key=f'man_cook_{idx}')
+            with col_m4:
+                st.write('')
+                if len(S.manual_items) > 1 and st.button('🗑️', key=f'man_del_{idx}', help='Remove dish'):
+                    S.manual_items.pop(idx)
+                    st.rerun()
+
+        if st.button('➕ Add Another Dish'):
+            S.manual_items.append({'name': '', 'grams': 100.0, 'cooking': ''})
+            st.rerun()
+
+        _, _, col_next = st.columns([1, 2, 1])
+        if col_next.button('🔍 Analyze My Meal →', type='primary', use_container_width=True):
+            try:
+                with st.spinner('🥗 Analyzing your meal nutrition and safety...'):
+                    built_rows = []
+                    for item in S.manual_items:
+                        raw_name = item['name'].strip()
+                        if not raw_name:
+                            continue
+                        built_rows.append({
+                            'name': raw_name,
+                            'grams': item['grams'],
+                            'cooking': item['cooking'],
+                            'weight_source': 'user_entered',
+                        })
+                    if not built_rows:
+                        st.warning('Please enter at least one dish name.')
+                    else:
+                        S.photos = []
+                        S.foods = built_rows
+                        run_nutrition_and_safety(S.foods, source='manual')
+                        if S.result and S.result.get('non_food_items'):
+                            bad = ', '.join(S.result['non_food_items'])
+                            S.result = None
+                            st.error(f'⚠️ Non-food item(s) detected: {bad} — Please enter real food or dish names.')
+                        else:
+                            go(4)
+            except Exception as exc:
+                st.error(f'Manual analysis failed: {exc}')
+    else:
+        left, right = st.columns([1.4, 1], gap='large')
+        visible_uploads = []
+        with right:
+            if method == 'Take Photos (Multiple Allowed)':
+                cam_photo = st.camera_input('Take a photo', key=f'camera_{S.version}')
+                if cam_photo is not None:
+                    cam_bytes = cam_photo.getvalue()
+                    if not S.cam_photos or S.cam_photos[-1] != cam_bytes:
+                        S.cam_photos.append(cam_bytes)
+                        S.result = None
+                        S.audio = None
+                if S.cam_photos:
+                    if st.button('➕ Take Another Photo', use_container_width=True):
+                        S.version += 1
+                        st.rerun()
+                active_photos = list(S.cam_photos)
             else:
-                st.info("Test voice is not available. Place test_voice.wav next to app.py.")
-        if S.audio:
-            st.audio(S.audio,format='audio/wav')
-            st.caption('Test voice only — not personalized advice.')
+                uploaded_files = st.file_uploader(
+                    'Upload one or more meal photos',
+                    type=['jpg', 'jpeg', 'png'],
+                    accept_multiple_files=True,
+                    key=f'upload_{S.version}',
+                )
+                if uploaded_files:
+                    visible_uploads = [f for f in uploaded_files if f.file_id not in S.removed_upload_ids]
+                    S.photos = [f.getvalue() for f in visible_uploads]
+                else:
+                    S.photos = []
+                active_photos = list(S.photos)
+
+            if st.button('🔄 Clear All Photos', use_container_width=True):
+                reset()
+                st.rerun()
+
+        with left:
+            st.subheader(f'Meal Preview ({len(active_photos)} photo{"s" if len(active_photos) != 1 else ""})')
+            if active_photos:
+                p_cols = st.columns(min(len(active_photos), 2))
+                for idx, raw_bytes in enumerate(active_photos):
+                    with p_cols[idx % len(p_cols)]:
+                        try:
+                            st.image(image_from_bytes(raw_bytes), use_container_width=True)
+                        except Exception:
+                            st.error(f'Photo {idx + 1} is not a valid image file.')
+                        if st.button(f'🗑️ Remove Photo {idx + 1}', key=f'del_photo_{method}_{idx}', use_container_width=True):
+                            if method == 'Take Photos (Multiple Allowed)':
+                                S.cam_photos.pop(idx)
+                            else:
+                                if idx < len(visible_uploads):
+                                    S.removed_upload_ids.add(visible_uploads[idx].file_id)
+                                if len(active_photos) <= 1:
+                                    S.removed_upload_ids = set()
+                                    S.version += 1
+                            S.result = None
+                            S.audio = None
+                            st.rerun()
+            else:
+                st.info('Your meal photo(s) will appear here.')
+
+        _, _, col_next = st.columns([1, 2, 1])
+        if col_next.button('🔍 Analyze My Meal →', type='primary', disabled=not active_photos, use_container_width=True):
+            try:
+                with st.spinner('🥗 Analyzing your meal photos, nutrition, and safety...'):
+                    all_foods = []
+                    errors = []
+                    for idx, raw_bytes in enumerate(active_photos, start=1):
+                        rec = recognize_food(raw_bytes)
+                        status = rec.get('status')
+                        if status in ('error', 'no_food') or not rec.get('dishes'):
+                            errors.append(f"Photo {idx} ({status}): {rec.get('message', 'No food detected')}")
+                        else:
+                            for d in rec['dishes']:
+                                all_foods.append({
+                                    'name': d.get('name', ''),
+                                    'name_zh': d.get('name_zh') or '',
+                                    'grams': float(d.get('estimated_grams') or 100.0),
+                                    'cooking': '',
+                                    'weight_source': 'ai_estimate',
+                                })
+                    if not all_foods:
+                        st.error('⚠️ No food detected! ' + ' | '.join(errors) + ' — Please upload a meal photo or switch to Manual Entry.')
+                    else:
+                        if errors:
+                            st.warning('Some photos had no food detected: ' + ' | '.join(errors))
+                        S.photos = active_photos
+                        S.foods = all_foods
+                        run_nutrition_and_safety(S.foods, source='ai_confirmed')
+                        go(4)
+            except Exception as exc:
+                st.error(f'Analysis failed: {exc}')
+
+# ===== 第四頁：完整分析結果 =====
+elif S.page == 4:
+    if not S.result:
+        go(3)
+    r = S.result
+    st.header('📋 Full Nutrition & Safety Analysis')
+    st.markdown(f"### Overall Status: <span style='color:{r['status_color']}'>{r['overall_status']}</span>", unsafe_allow_html=True)
+    st.caption(f"Engine: `{r.get('engine_used', 'Unknown')}`")
+
+    for err in r.get('errors', []):
+        st.error(f'⚠️ System Notice: {err}')
+
+    if S.meal_data and S.meal_data.get('not_found'):
+        st.warning(f"Ingredients not matched in local database: {', '.join(S.meal_data['not_found'])} (evaluated via AI if enabled).")
+
+    left, middle, right = st.columns([1, 1.15, 1.15], gap='large')
+
+    with left:
+        st.subheader('Meal Photo & Profile')
+        if S.photos:
+            for raw_bytes in S.photos:
+                st.image(image_from_bytes(raw_bytes), use_container_width=True)
+        if S.foods:
+            st.markdown('**Detected Items:** ' + ', '.join(f"{f['name']} ({f['grams']:.0f}g)" for f in S.foods))
+        st.write(f"**{S.name}** | {S.age} yrs | {S.height:.1f} cm | {S.weight:.1f} kg")
+        if r.get('bmi') is not None:
+            st.markdown(f"<div class='bmi-box'>BMI: {r['bmi']} ({r['bmi_category']})</div>", unsafe_allow_html=True)
+            st.write(r['bmi_advice'])
+        st.write('Conditions: ' + (', '.join(S.conditions) or 'None'))
+        st.write('Allergies: ' + (', '.join(S.allergies) or 'None'))
+
+    with middle:
+        st.subheader('Nutrition Summary & Daily Share')
+        daily = r.get('daily_recommended_intake', {})
+        share = r.get('meal_share_of_daily', {})
+        est_note = ' (AI Est.)' if r.get('is_nutrition_estimated') else ''
+
+        cols = st.columns(2)
+        metrics = [
+            (f'Calories{est_note}', 'total_calories', 'kcal', f"{share.get('calories_pct')}% of {daily.get('daily_calories_kcal')} kcal/day" if share.get('calories_pct') is not None else None),
+            (f'Sodium{est_note}', 'total_sodium', 'mg', f"{share.get('sodium_pct')}% of {daily.get('daily_sodium_limit_mg')} mg/day limit" if share.get('sodium_pct') is not None else None),
+            ('Protein', 'total_protein', 'g', f"Daily target: {daily.get('daily_protein_g')} g/day"),
+            ('Sugar', 'total_sugar', 'g', f"Limit: < {daily.get('daily_added_sugar_limit_g')} g/day"),
+            ('Potassium', 'total_potassium', 'mg', f"Daily ref: {daily.get('daily_potassium_mg')} mg/day"),
+        ]
+        for i, (label, key, unit, delta_txt) in enumerate(metrics):
+            v = r.get(key)
+            cols[i % 2].metric(label, 'N/A' if v is None else f'{v} {unit}', delta=delta_txt)
+
+        if r.get('food_group_assessments'):
+            st.divider()
+            st.subheader('🥗 Six Food Groups Balance')
+            fg_colors = {'too_little': '#2B6CB0', 'balanced': '#2E6F4E', 'too_much': '#C53030'}
+            for fg in r['food_group_assessments']:
+                col_hex = fg_colors.get(fg['status'], '#4A3F35')
+                st.markdown(
+                    f"<div class='dish-card' style='border-left-color:{col_hex};'>"
+                    f"<b>{fg['group']}</b>: <span style='color:{col_hex};font-weight:700;'>{fg['status'].replace('_', ' ').title()}</span> "
+                    f"({fg['estimated_servings']} svg / Target {fg['recommended_per_meal']})<br>"
+                    f"<small>{fg['note']}</small></div>",
+                    unsafe_allow_html=True,
+                )
+
     with right:
-        # D：正式串接後在此顯示飲食建議。
-        st.subheader(' Suggestions')
-        st.info('Suggestions will appear here.')
-    a,b,c=st.columns([1,2,1])
-    if a.button('← Back to Photo'): go(3)
-    if c.button('Scan Another Meal'): reset(); go(3)
+        st.subheader('🚦 Alerts & Personalized Advice')
+        for a in r.get('alerts', []):
+            st.error(f'🔴 {a}')
+        for c in r.get('cautions', []):
+            st.warning(f'🟡 {c}')
+        for p in r.get('praises', []):
+            st.success(f'🟢 {p}')
+        if r.get('sarcopenia_note'):
+            st.info(f"💪 **Sarcopenia Prevention**: {r['sarcopenia_note']}")
+
+        if r.get('dish_assessments'):
+            st.markdown('**Per-Dish Breakdown**')
+            for d in r['dish_assessments']:
+                icon = {'red': '🔴', 'yellow': '🟡', 'green': '🟢'}.get(d['level'], '⚪')
+                st.write(f"{icon} **{d['name']}** — {d['reason']}")
+
+        st.divider()
+        st.subheader('🔊 Spoken Dietary Advice')
+        st.info(f"📢 \"{r.get('speech_text', '')}\"")
+        if st.button('🔊 Listen to Advice', use_container_width=True):
+            with st.spinner('Synthesizing voice...'):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    mp3_path = get_advisor(S.use_ai).generate_voice(r['speech_text'], str(Path(tmpdir) / 'advice.mp3'))
+                    S.audio = Path(mp3_path).read_bytes()
+        if S.audio:
+            st.audio(S.audio, format='audio/mp3', autoplay=True)
+
+    _, _, col_next = st.columns([1, 2, 1])
+    if col_next.button('Scan Another Meal', type='primary', use_container_width=True):
+        reset()
+        go(3)

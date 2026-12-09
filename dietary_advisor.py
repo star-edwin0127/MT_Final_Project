@@ -78,6 +78,10 @@ class MealEvaluationSchema(BaseModel):
     dish_assessments: list[DishAssessment] = Field(
         description="Per-dish red/yellow/green assessment"
     )
+    non_food_items: list[str] = Field(
+        default_factory=list,
+        description="List any dish names that are NOT real edible food or beverages (e.g., people's names like '阿姆斯特朗', objects, gibberish). Empty list if all items are real food."
+    )
     food_group_assessments: list[FoodGroupAssessment] = Field(
         description="Assessment for ALL 6 food groups (Whole Grains & Tubers, Soy/Fish/Eggs/Meat, Vegetables, Fruits, Dairy, Oils/Fats/Nuts)"
     )
@@ -238,7 +242,7 @@ class DietaryAdvisor:
                 from google.genai import types
                 self.genai_client = genai.Client(
                     api_key=self.api_key,
-                    http_options=types.HttpOptions(timeout=20_000),
+                    http_options=types.HttpOptions(timeout=30_000),
                 )
             except Exception as e:
                 print(f"[Warning] Failed to initialize Gemini Client, falling back to local rules: {e}")
@@ -438,12 +442,13 @@ class DietaryAdvisor:
                 "overall_level": "yellow",
                 "overall_status": "🟡 Yellow Light (No Dishes Detected)",
                 "status_color": "#DD6B20",
-                "total_calories": 0,
-                "total_sodium": 0,
+                "total_calories": None,
+                "total_sodium": None,
                 "total_potassium": None,
                 "total_sugar": None,
                 "total_protein": None,
                 "is_nutrition_estimated": False,
+                "errors": ["No dishes were detected or entered."],
                 "bmi": bmi,
                 "bmi_category": bmi_category,
                 "bmi_advice": self._default_bmi_advice(bmi, bmi_category),
@@ -549,6 +554,7 @@ class DietaryAdvisor:
                 "total_sugar": round(total_sugar, 1) if total_sugar is not None else None,
                 "total_protein": round(total_protein, 1) if total_protein is not None else None,
                 "is_nutrition_estimated": is_estimated,
+                "errors": [],
                 "bmi": bmi,
                 "bmi_category": bmi_category,
                 "bmi_advice": bmi_advice,
@@ -557,6 +563,7 @@ class DietaryAdvisor:
                 "calorie_balance_status": cal_status,
                 "food_group_assessments": food_groups,
                 "dish_assessments": dish_assessments,
+                "non_food_items": [x.strip() for x in getattr(ai_result, "non_food_items", []) if x and x.strip()],
                 "alerts": alerts,
                 "cautions": cautions,
                 "praises": praises,
@@ -584,13 +591,21 @@ class DietaryAdvisor:
 
     @staticmethod
     def _compute_daily_share(
-        calories: int,
-        sodium: int,
+        calories: Optional[int],
+        sodium: Optional[int],
         protein: Optional[float],
         daily_standards: dict[str, Any],
     ) -> dict[str, Optional[float]]:
-        cal_pct = round((calories / daily_standards["daily_calories_kcal"]) * 100, 1) if daily_standards["daily_calories_kcal"] else 0.0
-        sod_pct = round((sodium / daily_standards["daily_sodium_limit_mg"]) * 100, 1) if daily_standards["daily_sodium_limit_mg"] else 0.0
+        cal_pct = (
+            round((calories / daily_standards["daily_calories_kcal"]) * 100, 1)
+            if (calories is not None and daily_standards["daily_calories_kcal"])
+            else None
+        )
+        sod_pct = (
+            round((sodium / daily_standards["daily_sodium_limit_mg"]) * 100, 1)
+            if (sodium is not None and daily_standards["daily_sodium_limit_mg"])
+            else None
+        )
         pro_pct = (
             round((protein / daily_standards["daily_protein_g"]) * 100, 1)
             if (protein is not None and daily_standards["daily_protein_g"])
@@ -603,10 +618,10 @@ class DietaryAdvisor:
         }
 
     @staticmethod
-    def _classify_calorie_balance(meal_calories: int, daily_calories: int) -> str:
+    def _classify_calorie_balance(meal_calories: Optional[int], daily_calories: int) -> str:
         """Track 1: Classify single-meal calorie share vs. daily budget (ideal single meal ~20%-45%)."""
-        if daily_calories <= 0:
-            return "balanced"
+        if meal_calories is None or daily_calories <= 0:
+            return "unknown"
         pct = (meal_calories / daily_calories) * 100
         if pct < 18.0:
             return "too_low"
@@ -750,8 +765,12 @@ Evaluate the user's upcoming meal flexibly and accurately in **English** based o
 [Provided Meal Nutrition]
 {chr(10).join(nutrition_lines)}
 
-[Two-Track Portion & Balance Evaluation Rules]
-0. **Track 1 — Total Calorie Budget vs. Daily Target**:
+[Clinical & Food Group Rules]
+0. **Language, Food Validity & Evidence-Based Accuracy (CRITICAL)**:
+   - **Non-Food Detection**: If ANY item in `[Meal Dishes & Portions]` is NOT a real edible food or beverage (for example a person's name like "阿姆斯特朗", an object like "table", or random gibberish), list that item verbatim in `non_food_items`. If all items are real food, return an empty list `[]`.
+   - Write ALL fields (`reason`, `alerts`, `cautions`, `praises`, `bmi_advice`, `sarcopenia_note`, `speech_text`) **strictly in English** (never output Chinese or Simplified Chinese).
+   - **Do NOT hallucinate hidden salt/oil on plain ingredients**: Plain/unseasoned ingredients (e.g., plain `Chicken`, `Chicken breast`, `Steamed fish`, `White rice`) are NOT high-sodium unless the cooking method (`braised`, `滷`, `fried`, `炸`, `pickled`, `salted`, `soup/broth`) or provided `sodium > 400 mg` actually shows high sodium.
+   - **Track 1 — Total Calorie Budget vs. Daily Target**:
    - Scale calories and sodium according to `portion` / `grams`. Compare meal calories to `{daily_standards['daily_calories_kcal']} kcal/day` (a balanced single meal is typically ~20%-40% of daily calories).
    - **Track 2 — Six Food Groups Adequacy (`food_group_assessments`)**:
      Classify all dishes/ingredients into the 6 standard food groups and estimate servings in this meal (`0.0` if absent), marking each group as `too_little`, `balanced`, or `too_much` against reasonable per-meal ranges:
@@ -1074,8 +1093,28 @@ Evaluate the user's upcoming meal flexibly and accurately in **English** based o
         if fallback_reason:
             engine_label = "Local Rule Fallback (AI unavailable)"
 
-        cal_val = int(round(total_calories)) if total_calories is not None else 0
-        sod_val = int(round(total_sodium)) if total_sodium is not None else 0
+        # Do NOT invent fake calorie/sodium numbers when both Member C and Gemini AI are unavailable.
+        # Instead, return None for missing values and explicitly report what failed or is missing.
+        errors: list[str] = []
+        if not self.use_ai:
+            if total_calories is None or total_sodium is None:
+                errors.append(
+                    "Gemini AI is disabled (use_ai=False) and the nutrition database did not provide complete total_calories/total_sodium."
+                )
+        elif not self.api_key:
+            errors.append(
+                "Missing GEMINI_API_KEY (not found in .env or environment); Gemini AI evaluation did not run."
+            )
+        elif fallback_reason:
+            errors.append(f"Gemini AI evaluation failed: {fallback_reason}")
+
+        if total_calories is None:
+            cautions.append("Total calories could not be calculated (nutrition DB returned None and Gemini AI was not used).")
+        if total_sodium is None:
+            cautions.append("Total sodium could not be calculated (nutrition DB returned None and Gemini AI was not used).")
+
+        cal_val = int(round(total_calories)) if total_calories is not None else None
+        sod_val = int(round(total_sodium)) if total_sodium is not None else None
         meal_share = self._compute_daily_share(cal_val, sod_val, total_protein, daily_standards)
         cal_status = self._classify_calorie_balance(cal_val, daily_standards["daily_calories_kcal"])
         food_groups = self._estimate_food_groups_offline(dishes)
@@ -1090,6 +1129,7 @@ Evaluate the user's upcoming meal flexibly and accurately in **English** based o
             "total_sugar": round(total_sugar, 1) if total_sugar is not None else None,
             "total_protein": round(total_protein, 1) if total_protein is not None else None,
             "is_nutrition_estimated": False,
+            "errors": errors,
             "bmi": bmi,
             "bmi_category": bmi_category,
             "bmi_advice": self._default_bmi_advice(bmi, bmi_category),

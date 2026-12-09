@@ -80,7 +80,24 @@ def _english_variants(name: str) -> list[str]:
     return variants
 
 
+_CHINESE_SYNONYMS = {
+    "雞肉": "肉雞",
+    "雞腿": "去皮去骨雞腿(肉雞)",
+    "雞腿肉": "去皮去骨雞腿(肉雞)",
+    "雞排": "雞排(肉雞)",
+    "豬肉": "豬後腿肉",
+    "豬排": "豬大里肌",
+    "白米飯": "白飯",
+    "豆腐": "傳統豆腐",
+    "雞蛋": "土雞蛋",
+    "蛋": "土雞蛋",
+    "牛奶": "中脂鮮乳",
+    "鮮乳": "中脂鮮乳",
+}
+
+
 def _find_by_chinese(conn, name: str):
+    name = _CHINESE_SYNONYMS.get(name, name)
     for cond, val in [("name = ?", name), ("name LIKE ?", f"{name}%"),
                       ("name LIKE ?", f"%{name}%"), ("alias_name LIKE ?", f"%{name}%")]:
         row = conn.execute(
