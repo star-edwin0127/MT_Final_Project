@@ -1,6 +1,7 @@
-"""給組員的入口：照片辨識；中文食材交接，英文 display_name 顯示。"""
+"""B 組唯一對外入口。保留組員已串好的舊函式名稱與回傳欄位。"""
+from __future__ import annotations
 
-from .integration import build_meal
+from .integration import build_meal as _legacy_build_meal
 
 __all__ = ["recognize_food", "build_meal"]
 
@@ -8,21 +9,16 @@ __all__ = ["recognize_food", "build_meal"]
 def recognize_food(
     image_bytes: bytes, *, api_key: str | None = None, model: str | None = None,
 ) -> dict:
-    """照片 bytes → 英文 name、中文 name_zh 與估重；尚未經使用者確認。
+    """照片 bytes → 舊版 status / dishes，新增料理英文名和烹飪方式。"""
+    from .b_vision import recognize_photo
+    return recognize_photo(image_bytes, api_key=api_key, model=model)
 
-    只在呼叫時處理照片及連線，不會啟動畫面。金鑰可由參數或環境變數提供。
-    先看 status：ok / uncertain 可供確認；no_food / error 顯示 message。
-    """
-    from .models import RecognitionResult
-    from .preprocessing import ImageValidationError, prepare_image
-    from .recognition import FoodRecognizer
 
-    recognizer = FoodRecognizer(api_key=api_key, model=model)
-    try:
-        image = prepare_image(image_bytes)
-    except ImageValidationError as error:
-        return RecognitionResult(
-            status="error", message=str(error), error_code="invalid_image",
-            model=recognizer.model,
-        ).model_dump(mode="json")
-    return recognizer.recognize(image).model_dump(mode="json")
+def build_meal(foods: list[dict], *, source: str = "manual") -> dict:
+    """不改變舊的 C 資料格式，只補上各食材烹飪方式。"""
+    result = _legacy_build_meal(foods, source=source)
+    for original, row in zip(foods, result["dishes"]):
+        if original.get("cooking_method") is not None:
+            from .cooking_methods import _normalize_method
+            row["cooking_method"] = _normalize_method(original["cooking_method"])
+    return result
