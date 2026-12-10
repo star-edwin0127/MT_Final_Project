@@ -22,7 +22,7 @@ PROMPT = """你是台灣餐點影像辨識器。根據這張照片，只回傳�
 3. 烹飪方式只可使用「煎、煮、炒、炸、蒸、滷」；看不出來填 null。
 4. grams 是可食重量的視覺粗估，無法可靠估計時填 null，不要亂猜。
 5. 不要把炒、滷當食材；不要推測照片中看不出的隱藏配料、醬料、油量。
-6. 非食物照片回傳 {"dish_name_en":"", "ingredients":[]}。
+6. 非食物照片回傳 {"dish_name_en":"", "ingredients":[]}
 7. 最多 30 項食材。所有回應都需符合 JSON。"""
 
 
@@ -31,32 +31,36 @@ def _response(status: str, message: str = "", **fields: Any) -> dict:
     return {"status": status, "message": message, "dishes": [], **fields}
 
 
-def recognize_photo(image_bytes: bytes, *, api_key: str | None = None,
- model: str | None = None) -> dict:
+def recognize_photo(
+    image_bytes: bytes, *, api_key: str | None = None,
+    model: str | None = None,
+) -> dict:
     """保留 B 既有照片 bytes 呼叫方式。只做一次 Gemini 影像辨識。"""
- selected_model = model or os.getenv("GEMINI_VISION_MODEL") or os.getenv("GEMINI_MODEL") or DEFAULT_MODEL
+    selected_model = model or os.getenv("GEMINI_VISION_MODEL") or os.getenv("GEMINI_MODEL") or DEFAULT_MODEL
     try:
- jpeg = preprocess_image(image_bytes)
+        jpeg = preprocess_image(image_bytes)
     except (InvalidPhoto, ValueError, TypeError) as exc:
         return _response("error", str(exc), error_code="invalid_image", model=selected_model)
     try:
         from dotenv import load_dotenv
- folder = Path(__file__).resolve().parent
+        folder = Path(__file__).resolve().parent
         load_dotenv(folder / ".env", override=False)
         load_dotenv(folder.parent / ".env", override=False)
     except ImportError:
         pass
- key = api_key or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+    key = api_key or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
     if not key:
         return _response("error", "未設定 GEMINI_API_KEY", error_code="missing_api_key", model=selected_model)
     try:
         from google import genai
         from google.genai import types
         with genai.Client(api_key=key, http_options=types.HttpOptions(timeout=30_000)) as client:
- response = client.models.generate_content(
+            response = client.models.generate_content(
                 model=selected_model,
- contents=[PROMPT, types.Part.from_bytes(data=jpeg, mime_type="image/jpeg")],
- config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.2),
+                contents=[PROMPT, types.Part.from_bytes(data=jpeg, mime_type="image/jpeg")],
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json", temperature=0.2
+                ),
             )
         return _parse_ai(response.text or "", selected_model)
     except (TypeError, ValueError):
