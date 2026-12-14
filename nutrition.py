@@ -88,6 +88,11 @@ _CHINESE_SYNONYMS = {
     "豬肉": "豬後腿肉",
     "豬排": "豬大里肌",
     "白米飯": "白飯",
+    "綠色蔬菜": "青江菜(土植)(1月取樣)",
+    "深綠色蔬菜": "青江菜(土植)(1月取樣)",
+    "葉菜類": "青江菜(土植)(1月取樣)",
+    "青菜": "青江菜(土植)(1月取樣)",
+    "時蔬": "青江菜(土植)(1月取樣)",
     "豆腐": "傳統豆腐",
     "雞蛋": "土雞蛋",
     "蛋": "土雞蛋",
@@ -353,8 +358,10 @@ def build_meal_data(items: list, allow_partial: bool = False) -> dict:
     t = meal["total"]
 
     dishes = []
-    for d in meal["dishes"]:
+    for idx, d in enumerate(meal["dishes"]):
         entry: dict = {"name": d["name"]}
+        if idx < len(items) and isinstance(items[idx], dict) and items[idx].get("display_name"):
+            entry["display_name"] = str(items[idx]["display_name"]).strip()
         if d["grams"] and not d["grams_estimated"]:
             entry["portion"] = f"{round(d['grams'])}g"
         if d["cooking"]:

@@ -75,6 +75,15 @@ class MealEvaluationSchema(BaseModel):
     estimated_sodium: int = Field(
         description="Estimated total meal sodium (mg). Keep provided value if given, otherwise estimate from dishes & portions"
     )
+    estimated_protein_g: float = Field(
+        description="Estimated total meal protein (g). Keep provided value if given, otherwise estimate from dishes & portions"
+    )
+    estimated_sugar_g: float = Field(
+        description="Estimated total meal sugar (g). Keep provided value if given, otherwise estimate from dishes & portions"
+    )
+    estimated_potassium_mg: int = Field(
+        description="Estimated total meal potassium (mg). Keep provided value if given, otherwise estimate from dishes & portions"
+    )
     dish_assessments: list[DishAssessment] = Field(
         description="Per-dish red/yellow/green assessment"
     )
@@ -186,12 +195,12 @@ class DietaryAdvisor:
 
     # Standard 6 Food Groups: per-meal & daily recommended serving ranges
     SIX_FOOD_GROUPS = {
-        "Whole Grains & Tubers": {"daily": "6-12 servings", "per_meal": "1.5-4.0 servings", "min_meal": 1.0, "max_meal": 4.0},
-        "Soy, Fish, Eggs & Meat": {"daily": "3-8 servings", "per_meal": "1.5-3.0 servings", "min_meal": 1.0, "max_meal": 3.5},
-        "Vegetables": {"daily": "3-5 servings", "per_meal": "1.0-2.5 servings", "min_meal": 1.0, "max_meal": 3.5},
-        "Fruits": {"daily": "2-4 servings", "per_meal": "0-1.5 servings", "min_meal": 0.0, "max_meal": 1.5},
-        "Dairy": {"daily": "1.5-2 cups", "per_meal": "0-1.0 cup", "min_meal": 0.0, "max_meal": 1.5},
-        "Oils, Fats & Nuts": {"daily": "3-7 tsp + 1 nut svg", "per_meal": "1.0-2.5 servings", "min_meal": 0.5, "max_meal": 3.0},
+        "Whole Grains & Tubers": {"daily": "6-12 servings", "per_meal": "1.5-4.0 servings", "min_meal": 1.5, "max_meal": 4.0, "unit": "svg"},
+        "Soy, Fish, Eggs & Meat": {"daily": "3-8 servings", "per_meal": "1.5-3.0 servings", "min_meal": 1.5, "max_meal": 3.0, "unit": "svg"},
+        "Vegetables": {"daily": "3-5 servings", "per_meal": "1.0-2.5 servings", "min_meal": 1.0, "max_meal": 2.5, "unit": "svg"},
+        "Fruits": {"daily": "2-4 servings", "per_meal": "0-1.5 servings", "min_meal": 0.0, "max_meal": 1.5, "unit": "svg"},
+        "Dairy": {"daily": "1.5-2 cups", "per_meal": "0-1.0 cup", "min_meal": 0.0, "max_meal": 1.0, "unit": "cup"},
+        "Oils, Fats & Nuts": {"daily": "3-7 tsp + 1 nut svg", "per_meal": "1.0-2.5 servings", "min_meal": 1.0, "max_meal": 2.5, "unit": "svg"},
     }
 
     DEFAULT_MODELS = [
@@ -202,7 +211,7 @@ class DietaryAdvisor:
 
     STATUS_MAP = {
         "red": ("🔴 Red Light (Acute Risk - Avoid)", "#E53E3E"),
-        "yellow": ("🟡 Yellow Light (Caution - Control Portion)", "#DD6B20"),
+        "yellow": ("🟡 Yellow Light (Caution - Adjust Balance)", "#DD6B20"),
         "green": ("🟢 Green Light (Safe & Balanced)", "#38A169"),
     }
 
@@ -504,14 +513,34 @@ class DietaryAdvisor:
                 print(f"[Info] Gemini real-time evaluation failed, switching to local rule engine: {e}")
 
         if ai_result is not None:
-            is_estimated = (total_calories is None) or (total_sodium is None)
+            is_estimated = (
+                (total_calories is None)
+                or (total_sodium is None)
+                or (total_protein is None)
+                or (total_sugar is None)
+                or (total_potassium is None)
+            )
             final_calories = int(round(total_calories)) if total_calories is not None else ai_result.estimated_calories
             final_sodium = int(round(total_sodium)) if total_sodium is not None else ai_result.estimated_sodium
+            final_protein = round(total_protein, 1) if total_protein is not None else round(float(ai_result.estimated_protein_g), 1)
+            final_sugar = round(total_sugar, 1) if total_sugar is not None else round(float(ai_result.estimated_sugar_g), 1)
+            final_potassium = int(round(total_potassium)) if total_potassium is not None else int(round(ai_result.estimated_potassium_mg))
 
+            display_by_name = {
+                str(d.get("name", "")).strip(): str(d.get("display_name") or d.get("name", "")).strip()
+                for d in dishes
+                if d.get("name")
+            }
             alerts = [a.strip() for a in ai_result.alerts if a.strip()]
             cautions = [c.strip() for c in ai_result.cautions if c.strip()]
             praises = [p.strip() for p in ai_result.praises if p.strip()]
-            dish_assessments = [d.model_dump() for d in ai_result.dish_assessments]
+            dish_assessments = []
+            for d in ai_result.dish_assessments:
+                dd = d.model_dump()
+                raw_n = str(dd.get("name", "")).strip()
+                if raw_n in display_by_name:
+                    dd["name"] = display_by_name[raw_n]
+                dish_assessments.append(dd)
             bmi_advice = ai_result.bmi_advice.strip() or self._default_bmi_advice(bmi, bmi_category)
             sarcopenia_note = ai_result.sarcopenia_note.strip()
             speech_text = self._clean_speech_text(ai_result.speech_text)
@@ -540,7 +569,7 @@ class DietaryAdvisor:
                 level = "yellow"
 
             overall_status, status_color = self.STATUS_MAP[level]
-            meal_share = self._compute_daily_share(final_calories, final_sodium, total_protein, daily_standards)
+            meal_share = self._compute_daily_share(final_calories, final_sodium, final_protein, daily_standards)
             cal_status = self._classify_calorie_balance(final_calories, daily_standards["daily_calories_kcal"])
             food_groups = self._enrich_food_groups([fg.model_dump() for fg in ai_result.food_group_assessments])
 
@@ -550,10 +579,11 @@ class DietaryAdvisor:
                 "status_color": status_color,
                 "total_calories": final_calories,
                 "total_sodium": final_sodium,
-                "total_potassium": int(round(total_potassium)) if total_potassium is not None else None,
-                "total_sugar": round(total_sugar, 1) if total_sugar is not None else None,
-                "total_protein": round(total_protein, 1) if total_protein is not None else None,
+                "total_potassium": final_potassium,
+                "total_sugar": final_sugar,
+                "total_protein": final_protein,
                 "is_nutrition_estimated": is_estimated,
+                "is_partial_nutrition": False,
                 "errors": [],
                 "bmi": bmi,
                 "bmi_category": bmi_category,
@@ -575,6 +605,12 @@ class DietaryAdvisor:
         # ---------------------------------------------------------------------
         # Offline Fallback: Local Rule-Based Engine
         # ---------------------------------------------------------------------
+        partial_totals = None
+        detail = meal_data.get("detail") if isinstance(meal_data, dict) else None
+        if isinstance(detail, dict) and any(d.get("matched") for d in detail.get("dishes", [])):
+            partial_totals = detail.get("total")
+        not_found_list = list(meal_data.get("not_found") or []) if isinstance(meal_data, dict) else []
+
         return self._evaluate_local_fallback(
             name=name,
             conditions=conditions,
@@ -587,6 +623,8 @@ class DietaryAdvisor:
             total_protein=total_protein,
             daily_standards=daily_standards,
             fallback_reason=ai_error,
+            partial_totals=partial_totals,
+            not_found_items=not_found_list,
         )
 
     @staticmethod
@@ -630,29 +668,41 @@ class DietaryAdvisor:
         return "balanced"
 
     def _enrich_food_groups(self, raw_groups: list[dict]) -> list[dict]:
-        """Ensure all 6 food groups are present with standard daily & per-meal ranges."""
+        """Ensure all 6 food groups are present and status strictly matches min_meal/max_meal."""
         by_name = {g["group"]: g for g in raw_groups if g.get("group") in self.SIX_FOOD_GROUPS}
         enriched: list[dict] = []
         for group_name, spec in self.SIX_FOOD_GROUPS.items():
             item = by_name.get(group_name)
-            if item:
-                enriched.append({
-                    "group": group_name,
-                    "estimated_servings": round(float(item.get("estimated_servings", 0.0)), 1),
-                    "recommended_per_meal": spec["per_meal"],
-                    "recommended_daily": spec["daily"],
-                    "status": item.get("status", "balanced"),
-                    "note": item.get("note", ""),
-                })
+            est = round(float(item.get("estimated_servings", 0.0)), 1) if item else 0.0
+            if est < spec["min_meal"]:
+                status = "too_little"
+            elif est > spec["max_meal"]:
+                status = "too_much"
             else:
-                enriched.append({
-                    "group": group_name,
-                    "estimated_servings": 0.0,
-                    "recommended_per_meal": spec["per_meal"],
-                    "recommended_daily": spec["daily"],
-                    "status": "too_little" if spec["min_meal"] > 0 else "balanced",
-                    "note": "Not detected in this meal." if spec["min_meal"] > 0 else "Optional per meal; include elsewhere today.",
-                })
+                status = "balanced"
+
+            raw_status = item.get("status") if item else None
+            raw_note = str(item.get("note", "")).strip() if item else ""
+            if raw_note and raw_status == status:
+                note = raw_note
+            elif status == "too_little":
+                note = f"Below per-meal target ({spec['per_meal']}); add more in this or next meal."
+            elif status == "too_much":
+                note = f"Exceeds per-meal target ({spec['per_meal']}); consider trimming the portion."
+            elif est == 0.0:
+                note = "Optional per meal; include elsewhere today for full daily variety."
+            else:
+                note = f"Within reasonable per-meal range ({spec['per_meal']})."
+
+            enriched.append({
+                "group": group_name,
+                "estimated_servings": est,
+                "unit": spec["unit"],
+                "recommended_per_meal": spec["per_meal"],
+                "recommended_daily": spec["daily"],
+                "status": status,
+                "note": note,
+            })
         return enriched
 
     def _estimate_food_groups_offline(self, dishes: list[dict]) -> list[dict]:
@@ -768,7 +818,7 @@ Evaluate the user's upcoming meal flexibly and accurately in **English** based o
 [Clinical & Food Group Rules]
 0. **Language, Food Validity & Evidence-Based Accuracy (CRITICAL)**:
    - **Non-Food Detection**: If ANY item in `[Meal Dishes & Portions]` is NOT a real edible food or beverage (for example a person's name like "阿姆斯特朗", an object like "table", or random gibberish), list that item verbatim in `non_food_items`. If all items are real food, return an empty list `[]`.
-   - Write ALL fields (`reason`, `alerts`, `cautions`, `praises`, `bmi_advice`, `sarcopenia_note`, `speech_text`) **strictly in English** (never output Chinese or Simplified Chinese).
+   - Write ALL fields (`dish_assessments[].name`, `reason`, `alerts`, `cautions`, `praises`, `bmi_advice`, `sarcopenia_note`, `speech_text`) **strictly in English** (never output Chinese or Simplified Chinese; for `dish_assessments[].name`, ALWAYS use `display_name` if provided or an English translation).
    - **Do NOT hallucinate hidden salt/oil on plain ingredients**: Plain/unseasoned ingredients (e.g., plain `Chicken`, `Chicken breast`, `Steamed fish`, `White rice`) are NOT high-sodium unless the cooking method (`braised`, `滷`, `fried`, `炸`, `pickled`, `salted`, `soup/broth`) or provided `sodium > 400 mg` actually shows high sodium.
    - **Track 1 — Total Calorie Budget vs. Daily Target**:
    - Scale calories and sodium according to `portion` / `grams`. Compare meal calories to `{daily_standards['daily_calories_kcal']} kcal/day` (a balanced single meal is typically ~20%-40% of daily calories).
@@ -786,8 +836,10 @@ Evaluate the user's upcoming meal flexibly and accurately in **English** based o
    - Gout: high-purine foods (simmered meat broth, hotpot soup, organ meats, shellfish, dried fish, beer).
    - Hypertension: high-sodium items (meal sodium > 600 mg, pickles, salted eggs, cured meats, instant noodles, heavy salty soup/gravy).
    - Chronic Kidney Disease (CKD): starfruit (neurotoxic, strictly forbidden), high-potassium foods & concentrated broths (meat/veggie soup, banana, kiwi, dragon fruit, smoothies), high-sodium/phosphorus processed items.
-   - **Food Allergens (STRICT RED LIGHT)**: Check every dish for hidden or direct presence of the user's selected allergens across the 11 official categories:
-     (1) Crustaceans & products (shrimp, crab, lobster); (2) Mango & products; (3) Peanuts & products; (4) Milk/goat's milk & products (EXCLUDING lactitol derived from milk/goat's milk); (5) Eggs & products; (6) Tree nuts & products; (7) Sesame & products (including sesame oil/paste); (8) Gluten-containing grains & products (wheat, barley, rye, oats; EXCLUDING glucose syrup, maltodextrin, and distilled alcohol made from grains); (9) Soybeans & products (tofu, soy sauce, soy milk, miso; EXCLUDING highly refined/purified soybean oil/fat, mixed tocopherols & derivatives, phytosterols, phytosterol esters); (10) Fish & products (EXCLUDING fish gelatin used as vitamin/carotenoid carrier or wine fining); (11) Sulfites (>= 10 mg/kg SO2 residue, e.g., dried fruits, wine, pickled/bleached bamboo or vegetables). Any matching allergen MUST be marked `red` even in tiny amounts.
+   - **Food Allergens (STRICT RED LIGHT — NO HALLUCINATION)**:
+     * The user's ONLY declared food allergens are: `{allergy_str}`.
+     * Check every dish ONLY for hidden or direct presence of the user's declared allergens above (respecting official Taiwan FDA exemptions: e.g., lactitol excluded for milk; glucose syrup/maltodextrin/distilled alcohol excluded for gluten; refined soy oil/tocopherols/phytosterols excluded for soy; fish gelatin for vitamin/wine excluded for fish; sulfites >= 10 mg/kg SO2).
+     * **CRITICAL**: NEVER invent, assume, or warn about an allergy that is NOT explicitly listed in `{allergy_str}` (for example, do NOT mention a milk/dairy/cheese allergy unless milk/dairy is listed in `{allergy_str}`; if `{allergy_str}` is `None`, emit ZERO allergy warnings). Any matching declared allergen MUST be marked `red` even in tiny amounts.
 2. **Yellow Light (`cautions` / `level="yellow"`) — Portion Control & Order**:
    - Diabetes: high-GI refined carbs or sugary drinks -> advise eating vegetables and protein first and limiting refined carbs.
    - Hyperlipidemia: fried foods, fatty pork, pastries -> advise removing skin/fat and trimming oil.
@@ -950,6 +1002,19 @@ Evaluate the user's upcoming meal flexibly and accurately in **English** based o
 
         return extra_alerts, extra_cautions
 
+    @staticmethod
+    def _friendly_ai_error(raw_err: str) -> str:
+        low = (raw_err or "").lower()
+        if "504" in low or "deadline" in low or "timed out" in low or "timeout" in low:
+            return "Gemini AI timed out while the server was busy. Switched to local clinical safety rules; please try again shortly."
+        if "429" in low or "quota" in low or "resource_exhausted" in low or "rate limit" in low:
+            return "Gemini AI rate limit was reached. Switched to local clinical safety rules; please wait a moment and try again."
+        if "api key" in low or "401" in low or "403" in low or "permission" in low:
+            return "Gemini AI authentication failed. Switched to local clinical safety rules."
+        if "connect" in low or "dns" in low or "network" in low or "socket" in low:
+            return "Unable to connect to Gemini AI. Switched to local clinical safety rules."
+        return "Gemini AI is temporarily unavailable. Switched to local clinical safety rules; please try again shortly."
+
     # =========================================================================
     # Local Offline Rule-Based Fallback Engine
     # =========================================================================
@@ -966,7 +1031,18 @@ Evaluate the user's upcoming meal flexibly and accurately in **English** based o
         total_protein: Optional[float],
         daily_standards: dict[str, Any],
         fallback_reason: Optional[str] = None,
+        partial_totals: Optional[dict[str, Any]] = None,
+        not_found_items: Optional[list[str]] = None,
     ) -> dict:
+        is_partial_nutrition = False
+        if total_calories is None and isinstance(partial_totals, dict):
+            total_calories = self._to_number(partial_totals.get("calories"))
+            total_sodium = self._to_number(partial_totals.get("sodium")) if total_sodium is None else total_sodium
+            total_potassium = self._to_number(partial_totals.get("potassium")) if total_potassium is None else total_potassium
+            total_sugar = self._to_number(partial_totals.get("sugar")) if total_sugar is None else total_sugar
+            total_protein = self._to_number(partial_totals.get("protein")) if total_protein is None else total_protein
+            is_partial_nutrition = True
+
         has_htn = self._has_condition(conditions, ("hypertension", "high blood pressure", "blood pressure", "高血壓", "血壓"))
         has_ckd = self._has_condition(conditions, ("kidney", "ckd", "renal", "腎臟", "腎病", "洗腎"))
         has_gout = self._has_condition(conditions, ("gout", "uric acid", "痛風", "尿酸"))
@@ -990,8 +1066,9 @@ Evaluate the user's upcoming meal flexibly and accurately in **English** based o
         healthy_kw = ("steamed", "boiled", "blanched", "greens", "cabbage", "broccoli", "spinach", "fish", "sea bass", "tofu", "brown rice", "清蒸", "燙", "水煮", "清炒", "高麗菜", "地瓜葉", "菠菜", "青江菜", "鱸魚", "豆腐", "糙米")
 
         for d in dishes:
-            d_name = d["name"]
-            d_lower = d_name.lower()
+            raw_name = d["name"]
+            d_name = str(d.get("display_name") or raw_name).strip()
+            d_lower = f"{raw_name} {d_name}".lower()
             attrs = [str(a).lower() for a in d.get("attributes", [])]
             purine = str(d.get("purine", "")).lower()
             d_sodium = self._to_number(d.get("sodium")) or 0
@@ -1087,31 +1164,29 @@ Evaluate the user's upcoming meal flexibly and accurately in **English** based o
         elif cautions:
             speech_parts.append("Just a small tip: " + cautions[0])
         speech_parts.append("Enjoy your meal and take your time.")
-        speech_text = self._clean_speech_text("".join(speech_parts))
+        speech_text = self._clean_speech_text(" ".join(speech_parts))
 
         engine_label = "Local Offline Rule Engine"
         if fallback_reason:
-            engine_label = "Local Rule Fallback (AI unavailable)"
+            engine_label = "Local Rule Fallback (AI temporarily unavailable)"
 
         # Do NOT invent fake calorie/sodium numbers when both Member C and Gemini AI are unavailable.
-        # Instead, return None for missing values and explicitly report what failed or is missing.
+        # Instead, return partial DB totals if matched dishes exist, or None, with clean user-facing notices.
         errors: list[str] = []
         if not self.use_ai:
             if total_calories is None or total_sodium is None:
-                errors.append(
-                    "Gemini AI is disabled (use_ai=False) and the nutrition database did not provide complete total_calories/total_sodium."
-                )
+                errors.append("AI analysis is turned off and complete nutrition data is unavailable in the local database.")
         elif not self.api_key:
-            errors.append(
-                "Missing GEMINI_API_KEY (not found in .env or environment); Gemini AI evaluation did not run."
-            )
+            errors.append("Gemini API key is not configured; using local clinical safety rules.")
         elif fallback_reason:
-            errors.append(f"Gemini AI evaluation failed: {fallback_reason}")
+            errors.append(self._friendly_ai_error(fallback_reason))
 
-        if total_calories is None:
-            cautions.append("Total calories could not be calculated (nutrition DB returned None and Gemini AI was not used).")
-        if total_sodium is None:
-            cautions.append("Total sodium could not be calculated (nutrition DB returned None and Gemini AI was not used).")
+        if is_partial_nutrition and not_found_items:
+            cautions.append(
+                f"Nutrition totals reflect only locally matched items; unmatched dish(es) ({', '.join(not_found_items)}) could not be estimated while AI was unavailable."
+            )
+        elif total_calories is None or total_sodium is None:
+            cautions.append("Complete calorie and sodium totals could not be calculated while AI was unavailable; please retry in a moment.")
 
         cal_val = int(round(total_calories)) if total_calories is not None else None
         sod_val = int(round(total_sodium)) if total_sodium is not None else None
@@ -1129,6 +1204,7 @@ Evaluate the user's upcoming meal flexibly and accurately in **English** based o
             "total_sugar": round(total_sugar, 1) if total_sugar is not None else None,
             "total_protein": round(total_protein, 1) if total_protein is not None else None,
             "is_nutrition_estimated": False,
+            "is_partial_nutrition": is_partial_nutrition,
             "errors": errors,
             "bmi": bmi,
             "bmi_category": bmi_category,
