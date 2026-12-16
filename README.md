@@ -60,6 +60,7 @@ Therefore, we aim to create an assistant that is **easy to use without any learn
 ---
 
 ## 📁 Project Structure
+
 MT_Final_Project/
 ├── branch_A/            # Streamlit 網頁介面(page.py)
 ├── branch_B/            # 影像前處理與 AI 食物辨識
