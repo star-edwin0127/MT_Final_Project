@@ -1,0 +1,9 @@
+# Independent environment for Member B; no changes to other members' requirements.
+streamlit>=1.68,<2
+opencv-python-headless>=4.10,<5
+Pillow>=10.4,<13
+numpy>=1.26,<3
+pydantic>=2.8,<3
+google-genai>=1.75,<2
+httpx>=0.28,<1
+python-dotenv>=1.0,<2
