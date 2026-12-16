@@ -1,7 +1,5 @@
-## 銀髮好「食」光
+## Group3 : 銀髮好「食」光
 An AI meal-safety assistant for older adults. Take a photo of a meal -> recognize the food -> calculate nutrition -> get personalized red / yellow / green advice, read aloud.
-
-## Final project for Group3
 
 ## Member:
 411410051   金晴宇
