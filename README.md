@@ -56,6 +56,40 @@ Therefore, we aim to create an assistant that is **easy to use without any learn
 
 ## 🚀 How to run
 
+### 1. Clone the Repository
+
+bash
+git clone <your-repository-url>
+cd MT_Final_Project
+
+### 2. Install Required Dependencies
+
+Make sure Python is installed on your computer.
+
+bash
+python -m pip install -r requirements.txt
+
+### 3. Configure the Gemini API Key
+
+1. Obtain an API key from [Google AI Studio](https://aistudio.google.com/apikey).
+3. Add your API key to the .env file.
+
+env
+GEMINI_API_KEY=your_api_key_here
+
+### 4. Run the Application
+
+bash
+python -m streamlit run app.py
+
+### 5. Use the Application
+
+1. Enter your personal information and health conditions.
+2. Select your food allergies.
+3. Upload meal photos, take photos, or manually enter food items.
+4. Click "Analyze My Meal".
+5. View nutritional information, allergen alerts, and personalized dietary recommendations.
+6. Click "Listen to Advice" to hear the dietary suggestions.
 
 ---
 
