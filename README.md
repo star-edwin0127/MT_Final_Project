@@ -57,10 +57,11 @@ MT_Final_Project/
 
 ## 👥 Team Responsibilities
 
-| Team Member | Responsibility | Specific Tasks | Technologies |
-|---|---|---|---|---|
-| 黃方柔 (A) | Frontend Interface Design | Senior profile input, photo uploads, and analysis results page | Streamlit, Python |
-| 金晴宇 (B) | AI Image Recognition | Image preprocessing, Vision AI integration, and food recognition | Python, OpenCV, AI API |
-| 呂慈玟 (C) | Nutrition Analysis | Building the food nutrition database and calculating calories and nutrients | Python, CSV / SQLite |
+| Team Member      | Responsibility                       | Specific Tasks                                                                              | Technologies                                    |
+| ---------------- | ------------------------------------ | ------------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| 黃方柔 (A) | Frontend Interface Design            | Senior profile input, photo uploads, and analysis results page                              | Streamlit, Python                               |
+| 金晴宇 (B) | AI Image Recognition                 | Image preprocessing, Vision AI integration, and food recognition                            | Python, OpenCV, AI API                          |
+| 呂慈玟 (C) | Nutrition Analysis                   | Building the food nutrition database and calculating calories and nutrients                 | Python, CSV / SQLite                            |
 | 江鯉庭 (D) | Personalized Dietary Recommendations | Generating health alerts and voice guidance based on health profiles and nutritional intake | Python, Gemini, Rule-based Algorithms, Edge-TTS |
-| 林俞馨 (E) | System Integration & Testing | Integrating modules, storing dietary records, testing, and debugging | Python, SQLite, GitHub |
+| 林俞馨 (E) | System Integration & Testing         | Integrating modules, storing dietary records, testing, and debugging                        | Python, SQLite, GitHub                          |
+
