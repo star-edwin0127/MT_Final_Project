@@ -1,12 +1,20 @@
 ## Group3 : 銀髮好「食」光 🥣
-An AI meal-safety assistant for older adults. Take a photo of a meal -> recognize the food -> calculate nutrition -> get personalized red / yellow / green advice, read aloud.
+
+AI 長者餐點安全小幫手　|　An AI Meal-Safety Assistant for Older Adults
+
+Take a photo of your meal -> Recognize the food -> Calculate nutritional values -> Provide personalized red, yellow, and green health advice based on medical history, with voice guidance for seniors.
+
+---
 
 ## Member:
+
 411410051   金晴宇
 413530033   江鯉庭
 413410033   黃方柔
 413410057   林俞馨
 413410069   呂慈玟
+
+---
 
 ## 💡 Design Concept
 
@@ -23,6 +31,8 @@ Therefore, we aim to create an assistant that is **easy to use without any learn
 3. **Personalized Advice:** The same meal may trigger different warnings for people with high blood pressure, gout, or kidney disease.
 4. **Safety First:** AI provides personalized recommendations, while built-in local rules act as an additional safety layer to prevent important health risks from being overlooked.
 
+---
+
 ## ✨ Key Features
 
 | Feature | Description |
@@ -30,7 +40,9 @@ Therefore, we aim to create an assistant that is **easy to use without any learn
 | 📷 **AI Food Recognition** | Take or upload a photo to identify ingredients and cooking methods (braising, steaming, pan-frying, stir-frying, and deep-frying). Users can review and edit the results before analysis. |
 | 📊 **Reliable Nutrition Data** | Calories and nutrients are based on Taiwan's official Food Composition Database. Nutritional values are calculated based on ingredient weights, with additional calories from cooking oil and seasonings estimated. |
 | 🚦 **Personalized Health Advice** | Red, yellow, and green indicators are provided for each dish and the entire meal, based on health conditions (high blood pressure, gout, diabetes, kidney disease, high cholesterol, etc.). Also alerts users when portions are too large or too small to help prevent sarcopenia. |
-| 🔊 **Elderly-Friendly Design** | Voice guidance, simple language, and an easy-to-use interface with large buttons and text. [TODO: Confirm with A whether the interface actually includes large buttons and text.] |
+| 🔊 **Elderly-Friendly Design** | Voice guidance, simple language, and an easy-to-use interface with large buttons and text. |
+
+---
 
 ## 👣 How to Use the App
 
@@ -40,8 +52,12 @@ Therefore, we aim to create an assistant that is **easy to use without any learn
 4. **Analyze:** The system calculates nutritional values and checks potential health risks.
 5. **View Results & Listen to Advice:** Check the red, yellow, and green indicators, read the recommendations, and play the voice guidance.
 
+---
+
 ## 🚀 How to run
 
+
+---
 
 ## 📁 Project Structure
 MT_Final_Project/
@@ -55,6 +71,8 @@ MT_Final_Project/
 ├── .gitignore
 └── README.md
 
+---
+
 ## 👥 Team Responsibilities
 
 | Team Member      | Responsibility                       | Specific Tasks                                                                              | Technologies                                    |
@@ -65,3 +83,26 @@ MT_Final_Project/
 | 江鯉庭 (D) | Personalized Dietary Recommendations | Generating health alerts and voice guidance based on health profiles and nutritional intake | Python, Gemini, Rule-based Algorithms, Edge-TTS |
 | 林俞馨 (E) | System Integration & Testing         | Integrating modules, storing dietary records, testing, and debugging                        | Python, SQLite, GitHub                          |
 
+---
+
+## ⚠️ Known Limitations
+
+- Food weights estimated by AI from photos are **approximations**, not actual measurements.
+- Additional oil, salt, and sauces used in cooking are **roughly estimated** based on cooking methods. Nutritional values are for reference only.
+- If an ingredient is not found in the database, AI estimates the nutritional values of the entire meal.
+- The database does not include purine information, so gout-related warnings mainly rely on food-name rules and AI analysis.
+- Nutritional thresholds are simplified settings and have not yet been clinically validated.
+
+---
+
+## 🩺 Disclaimer & Privacy
+
+**Disclaimer:** This project is developed for a course assignment and provides general dietary guidance only. It **cannot replace professional medical or nutritional advice**. Seniors with medical conditions should always follow their doctors' recommendations.
+
+**Privacy:** Photos are processed in memory and are not saved as files. Only when users click "Start AI Recognition" will the processed photos be sent to Google Gemini for recognition.
+
+---
+
+## 📚 Data Sources & Acknowledgments
+
+- **Nutrition Data:** Taiwan Food Composition Database, provided by the Taiwan Food and Drug Administration (TFDA), Ministry of Health and Welfare (Government Open Data).
