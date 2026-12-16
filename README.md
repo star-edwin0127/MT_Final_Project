@@ -61,16 +61,11 @@ Therefore, we aim to create an assistant that is **easy to use without any learn
 
 ## 📁 Project Structure
 
-MT_Final_Project/
-├── member_a/            # Streamlit 網頁介面
-├── member_b/            # 影像前處理與 AI 食物辨識
-├── member_c/            # 營養分析（build_db.py、nutrition.py、pipeline.py、data/）
-├── member_d/            # 個人化飲食建議（dietary_advisor.py）
-├── tests/               # 整合測試
-├── requirements.txt
-├── .env.example
-├── .gitignore
-└── README.md
+1. A_黃方柔:page.py    # Streamlit 網頁介面
+2. B_金晴宇:B file     # 影像前處理與 AI 食物辨識
+3. C_呂慈玟:build_db.py , nutrition.py    # 營養分析、熱量計算
+4. D_江鯉庭:dietary_advisor.py            # 個人化飲食建議    
+5. test               # 整合測試
 
 ---
 
