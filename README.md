@@ -1,4 +1,4 @@
-## Group3 : 銀髮好「食」光 🥣
+## Group3 : CarePlate
 
 AI 長者餐點安全小幫手　|　An AI Meal-Safety Assistant for Older Adults
 
