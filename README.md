@@ -2,7 +2,7 @@
 An AI meal-safety assistant for older adults. Take a photo of a meal -> recognize the food -> calculate nutrition -> get personalized red / yellow / green advice, read aloud.
 
 ## Member:
-// 411410051   金晴宇
+411410051   金晴宇
 413530033   江鯉庭
 413410033   黃方柔
 413410057   林俞馨
@@ -11,7 +11,7 @@ An AI meal-safety assistant for older adults. Take a photo of a meal -> recogniz
 ## How to started:
 You need to install streamlit first : pip install streamlit
 In your terminal : python -m streamlit run page.py
-## if you are macOS , please enter python3 -m streamlit run page.py
+!! if you are macOS , please enter python3 -m streamlit run page.py
 
 ## How it works:
 1.Set up – enter the senior's name and health conditions.
