@@ -62,14 +62,11 @@ Therefore, we aim to create an assistant that is **easy to use without any learn
 ## 📁 Project Structure
 
 MT_Final_Project/
-├── branch_A/            # Streamlit Web Interface (page.py)
-├── branch_B/            # Image Preprocessing & AI Food Recognition
-├── branch_C/            # Nutrition Analysis (build_db.py, nutrition.py)
-├── branch_D/            # Personalized Dietary Recommendations (dietary_advisor.py)
-├── tests/               # Integration Tests
-├── requirements.txt
-├── .env.example
-├── .gitignore
+1.branch_A/            # Streamlit Web Interface (page.py)
+2.branch_B/            # Image Preprocessing & AI Food Recognition
+3.branch_C/            # Nutrition Analysis (build_db.py, nutrition.py)
+4.branch_D/            # Personalized Dietary Recommendations (dietary_advisor.py)
+5.tests/               # Integration Tests
 └── README.md
 
 ---
