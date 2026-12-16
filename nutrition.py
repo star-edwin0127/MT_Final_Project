@@ -2,7 +2,7 @@
 nutrition.py —— 營養分析模組（我負責的部分）
 功能：查詢食物、計算熱量與各項營養素、貼標籤、轉成組員 D 的 meal_data 格式。
 
-輸入：組員 B 已把菜色拆成食材，格式 {"name": "豬肉", "portion": "150g"}（份量為字串）
+輸入：組員 B 已把菜色拆成食材，格式 {"name": "豬肉", "portion": "150g", "cooking_method": "滷/蒸/煎/炒/炸"}（份量為字串）
 
 標記說明：
   【待：影像辨識組員】 需要負責辨識的組員確認
@@ -58,25 +58,88 @@ def search_food(keyword: str, limit: int = 10) -> list[str]:
     """模糊搜尋食物名稱（給介面做搜尋/自動完成用）"""
     with _connect() as conn:
         rows = conn.execute(
-            "SELECT name FROM foods WHERE name LIKE ? OR alias_name LIKE ? "
+            "SELECT name FROM foods WHERE name LIKE ? OR alias_name LIKE ? OR english_name LIKE ? "
             "ORDER BY LENGTH(name) LIMIT ?",
-            (f"%{keyword}%", f"%{keyword}%", limit),
+            (f"%{keyword}%", f"%{keyword}%", f"%{keyword}%", limit),
         ).fetchall()
     return [r["name"] for r in rows]
 
 
+_CJK = re.compile(r"[\u4e00-\u9fff]")
+
+
+def _english_variants(name: str) -> list[str]:
+    """'Bitter_Melon ' -> ['bitter melon']；'eggs' -> ['eggs', 'egg']"""
+    base = re.sub(r"[_\-]+", " ", name).strip().lower()
+    base = re.sub(r"\s+", " ", base)
+    variants = [base]
+    if base.endswith("es") and len(base) > 3:
+        variants.append(base[:-2])
+    if base.endswith("s") and len(base) > 2:
+        variants.append(base[:-1])
+    return variants
+
+
+_CHINESE_SYNONYMS = {
+    "雞肉": "肉雞",
+    "雞腿": "去皮去骨雞腿(肉雞)",
+    "雞腿肉": "去皮去骨雞腿(肉雞)",
+    "雞排": "雞排(肉雞)",
+    "豬肉": "豬後腿肉",
+    "豬排": "豬大里肌",
+    "白米飯": "白飯",
+    "綠色蔬菜": "青江菜(土植)(1月取樣)",
+    "深綠色蔬菜": "青江菜(土植)(1月取樣)",
+    "葉菜類": "青江菜(土植)(1月取樣)",
+    "青菜": "青江菜(土植)(1月取樣)",
+    "時蔬": "青江菜(土植)(1月取樣)",
+    "豆腐": "傳統豆腐",
+    "雞蛋": "土雞蛋",
+    "蛋": "土雞蛋",
+    "牛奶": "中脂鮮乳",
+    "鮮乳": "中脂鮮乳",
+}
+
+
+def _find_by_chinese(conn, name: str):
+    name = _CHINESE_SYNONYMS.get(name, name)
+    for cond, val in [("name = ?", name), ("name LIKE ?", f"{name}%"),
+                      ("name LIKE ?", f"%{name}%"), ("alias_name LIKE ?", f"%{name}%")]:
+        row = conn.execute(
+            f"SELECT * FROM foods WHERE {cond} ORDER BY LENGTH(name) LIMIT 1", (val,)).fetchone()
+        if row is not None:
+            return row
+    return None
+
+
 def find_food(name: str) -> Optional[sqlite3.Row]:
-    """比對順序：完全相同 > 開頭相同 > 包含 > 俗名；同順位取名稱最短者
-    【待：影像辨識組員】B 給的食材名稱要盡量接近食藥署名稱（中文），對不上就會變成 not_found"""
-    patterns = [("name = ?", name), ("name LIKE ?", f"{name}%"),
-                ("name LIKE ?", f"%{name}%"), ("alias_name LIKE ?", f"%{name}%")]
+    """
+    中文名稱：完全相同 > 開頭相同 > 包含 > 俗名；同順位取名稱最短者
+    英文名稱（B 傳英文時）：
+      1) en_alias 對照表（data/en_alias.csv，優先，避免 rice/pork 這種籠統詞配到奇怪品項）
+      2) 食藥署「樣品英文名稱」欄位：完全相同 > 開頭相同 > 包含
+    【待：影像辨識組員】最理想是 B 直接輸出中文食材名；英文只是備案
+    """
+    name = (name or "").strip()
+    if not name:
+        return None
     with _connect() as conn:
-        for cond, val in patterns:
-            row = conn.execute(
-                f"SELECT * FROM foods WHERE {cond} ORDER BY LENGTH(name) LIMIT 1", (val,)
-            ).fetchone()
-            if row is not None:
-                return row
+        if _CJK.search(name):
+            return _find_by_chinese(conn, name)
+        for v in _english_variants(name):
+            hit = conn.execute("SELECT chinese FROM en_alias WHERE english = ?", (v,)).fetchone()
+            if hit:
+                row = _find_by_chinese(conn, hit["chinese"])
+                if row is not None:
+                    return row
+        for v in _english_variants(name):
+            for cond, val in [("LOWER(english_name) = ?", v), ("LOWER(english_name) LIKE ?", f"{v}%"),
+                              ("LOWER(english_name) LIKE ?", f"%{v}%")]:
+                row = conn.execute(
+                    f"SELECT * FROM foods WHERE {cond} ORDER BY LENGTH(english_name) LIMIT 1", (val,)
+                ).fetchone()
+                if row is not None:
+                    return row
     return None
 
 
@@ -122,61 +185,171 @@ def _nutrients_of(row, grams: float) -> tuple[dict, list[str]]:
     return result, missing
 
 
-def analyze_dish(name: str, grams: Optional[float] = None) -> dict:
+# =============================================================================
+# 烹調加成（食藥署的是「食材本身」成分，不含烹調時加的油、鹽、醬料）
+# =============================================================================
+# B 會給五種烹調法：滷、煎、煮、炒、炸（欄位 "cooking" 或 "cooking_method"）
+
+# --- (1) 熱量加成：烹調多吃進去的熱量，用範圍 (最少, 最多) 單位 kcal ---
+# ⚠️ 滷 30~80、煮 0 是你給的規則；煎、炒、炸 是我先放的「暫定值」，請你確認或改掉！
+COOKING_CALORIE_ADD = {
+    "蒸": (0, 0),
+    "滷": (30, 80),
+    "炒": (90, 135),
+    "煎": (45, 90),
+    "炸": (100, 300),
+    "煮": (0, 0),
+}
+# 取範圍的哪個值算進 total_calories："low"=最少、"mid"=中間值、"high"=最多
+COOKING_CALORIE_MODE = "mid"
+# 加成怎麼算："per_item" = 每一筆 B 傳來的品項各加一次；"per_100g" = 依克數按比例（每 100g 加這麼多）
+# 【待：影像辨識組員】B 傳來的每一筆是「一道菜」還是「一種食材」？
+#   一道菜 → per_item；一種食材（同一道菜拆成多筆、每筆都有烹調法）→ 改 per_100g，避免重複加
+COOKING_CALORIE_BASIS = "per_100g"   # B 已把菜拆成食材、每筆都有烹調法 → 按克數加，避免同一道菜重複加
+
+# --- (2) 脂肪、鈉、糖加成（每 100g 食材額外增加量，暫定估計）---
+# ⚠️ 暫定估計值，不是官方數據。【待：全組討論】請查資料校正，報告要註明「烹調加成為估計」
+COOKING_ADJUST = {
+    "炸": {"fat": 13.0, "sodium": 250},
+    "煎": {"fat": 6.0,  "sodium": 200},
+    "炒": {"fat": 5.5,  "sodium": 300},
+    "滷": {"fat": 1.0,  "sodium": 600, "sugar": 3.0},
+    "煮": {},
+    "蒸": {},
+}
+
+# 辨識順序（同時出現時，先比對到的優先）；同義詞統一成五種
+_COOKING_ORDER = ["炸", "煎", "紅燒", "滷", "炒", "水煮", "清蒸", "蒸", "燙", "煮"]
+_COOKING_CANON = {"紅燒": "滷", "水煮": "煮", "清蒸": "煮", "蒸": "煮", "燙": "煮"}
+_COOKING_EN = [("deep fried", "炸"), ("deep-fried", "炸"), ("pan fried", "煎"), ("pan-fried", "煎"),
+               ("stir fried", "炒"), ("stir-fried", "炒"), ("fried", "炒"), ("braised", "滷"),
+               ("steamed", "煮"), ("boiled", "煮"), ("simmered", "煮")]
+# 查食材時，可去掉開頭的烹調詞再試一次（「炒高麗菜」→「高麗菜」）；滷不去，避免「滷肉飯」變「肉飯」
+_STRIP_PREFIX = ["清蒸", "紅燒", "水煮", "涼拌", "炸", "煎", "炒", "蒸", "燙", "燉"]
+
+
+def _calorie_add(cook: Optional[str], grams: float) -> tuple[float, float, float]:
+    """回傳 (採用值, 最少, 最多) 的烹調熱量加成；沒有烹調法則 (0,0,0)"""
+    lo, hi = COOKING_CALORIE_ADD.get(cook, (0, 0))
+    use = {"low": lo, "high": hi}.get(COOKING_CALORIE_MODE, (lo + hi) / 2)
+    if COOKING_CALORIE_BASIS == "per_100g":
+        k = grams / 100
+        return use * k, lo * k, hi * k
+    return use, lo, hi
+
+
+def detect_cooking(name: str, explicit: Optional[str] = None) -> Optional[str]:
+    """回傳烹調法（滷/煎/煮/炒/炸）；看不出來回傳 None
+    優先用 B 明確給的 cooking 欄位，否則從菜名判斷。同義詞（紅燒、水煮、清蒸…）會歸到五種之一"""
+    for text in (explicit, name):
+        if not text:
+            continue
+        t = str(text).strip().lower()
+        for kw in _COOKING_ORDER:
+            if kw in t:
+                return _COOKING_CANON.get(kw, kw)
+        for en, canon in _COOKING_EN:
+            if en in t:
+                return canon
+    return None
+
+
+def _strip_cooking_prefix(name: str) -> str:
+    for kw in _STRIP_PREFIX:
+        if name.startswith(kw) and len(name) - len(kw) >= 2:
+            return name[len(kw):]
+    return name
+
+
+def analyze_dish(name: str, grams: Optional[float] = None, cooking: Optional[str] = None) -> dict:
     """
-    分析單一食材，回傳：
-      {name, matched, grams, grams_estimated, nutrients, missing, ingredients}
-    grams_estimated=True 表示克數是用預設值（DEFAULT_GRAMS）估的
-    ingredients 給【待：過敏組員】做過敏原比對用（資料庫中比對到的正式名稱）
+    分析單一品項，回傳：
+      {name, matched, grams, grams_estimated, cooking, seasoning_unknown,
+       nutrients, calories_range, calories_added, missing, ingredients}
+    cooking：滷/煎/煮/炒/炸 或 None；有烹調法時 nutrients 已加上烹調熱量與油鹽的估計值
+    calories_range：(最少, 最多) 含烹調加成的熱量範圍；calories_added：實際加進去的熱量
+    seasoning_unknown=True：看不出烹調法，數值只有食材本身，實際油鹽可能更高
     """
+    cook = detect_cooking(name, cooking)
     row = find_food(name)
     if row is None:
+        stripped = _strip_cooking_prefix(name)
+        if stripped != name:
+            row = find_food(stripped)
+    if row is None:
         return {"name": name, "matched": False, "grams": grams, "grams_estimated": False,
-                "nutrients": None, "missing": [], "ingredients": []}
+                "cooking": cook, "seasoning_unknown": cook is None,
+                "nutrients": None, "calories_range": None, "calories_added": 0,
+                "missing": [], "ingredients": []}
+
     g = grams or DEFAULT_GRAMS
     nut, miss = _nutrients_of(row, g)
+    for k, v in COOKING_ADJUST.get(cook, {}).items():
+        nut[k] += v * g / 100
+    base_cal = nut["calories"]
+    add, lo, hi = _calorie_add(cook, g)          # 烹調熱量加成（在算入 total 之前）
+    nut["calories"] = base_cal + add
     return {"name": name, "matched": True, "grams": g, "grams_estimated": grams is None,
+            "cooking": cook, "seasoning_unknown": cook is None,
             "nutrients": {k: round(v, 2) for k, v in nut.items()},
+            "calories_range": (round(base_cal + lo, 1), round(base_cal + hi, 1)),
+            "calories_added": round(add, 1),
             "missing": miss, "ingredients": [row["name"]]}
 
 
 def calc_meal(items: list) -> dict:
     """
-    整餐加總。items 為 B 拆出的食材清單（格式見 parse_item）。
-    回傳 {"total": {...}, "dishes": [analyze_dish結果...], "not_found": [食材名...]}
+    整餐加總。items 格式見 parse_item；dict 可額外帶 "cooking"（或 "cooking_method"）。
+    回傳 {"total": {...}, "calories_range": (最少, 最多), "dishes": [...], "not_found": [...]}
     """
     total = {n: 0.0 for n in NUTRIENTS}
+    cal_lo = cal_hi = 0.0
     dishes, not_found = [], []
     for item in items:
         name, grams = parse_item(item)
         if not name:
             continue
-        info = analyze_dish(name, grams)
+        cooking = None
+        if isinstance(item, dict):
+            cooking = item.get("cooking") or item.get("cooking_method")
+        info = analyze_dish(name, grams, cooking)
         dishes.append(info)
         if not info["matched"]:
             not_found.append(name)
             continue
         for n in NUTRIENTS:
             total[n] += info["nutrients"][n]
+        cal_lo += info["calories_range"][0]
+        cal_hi += info["calories_range"][1]
     return {"total": {k: round(v, 2) for k, v in total.items()},
+            "calories_range": (round(cal_lo, 1), round(cal_hi, 1)),
             "dishes": dishes, "not_found": not_found}
 
 
-def tag_attributes(nutrients: dict) -> list[str]:
-    """依營養數值貼標籤（字串須與組員 D 的 attributes 比對字一致）"""
-    return [tag for tag, (key, th) in TAG_THRESHOLDS.items() if nutrients.get(key, 0) > th]
+def tag_attributes(nutrients: dict, cooking: Optional[str] = None) -> list[str]:
+    """依營養數值與烹調法貼標籤（字串須與組員 D 的 attributes 比對字一致）"""
+    tags = [tag for tag, (key, th) in TAG_THRESHOLDS.items() if nutrients.get(key, 0) > th]
+    if cooking == "炸":
+        tags.append("油炸")            # D 的高血脂規則會比對「油炸」
+    return tags
 
 
 # =============================================================================
 # 給組員 D 的轉接介面
 # =============================================================================
+NOTE_RAW = "只有食材本身的成分，未含烹調用油與調味，實際油脂和鈉可能更高"
+NOTE_COOKED = "已加入「{c}」烹調的熱量與油鹽估計值（非精確數字）"
+
+
 def build_meal_data(items: list, allow_partial: bool = False) -> dict:
     """
     產生可直接丟給 DietaryAdvisor.evaluate_meal(profile, meal_data) 的 dict。
 
-    重點：若有食材查不到，總量會被低估。D 的程式會把 total_* 當成「已知值」而不再估算，
+    重點 1：若有品項查不到，總量會被低估。D 的程式會把 total_* 當成「已知值」而不再估算，
     所以預設 (allow_partial=False) 此時 total_* 設為 None，讓 D 的 AI 自行估算整餐。
-    【待：組員D】確認這個做法（total 為 None 代表「未提供」）是否符合他的預期。
+    重點 2：資料庫只有食材成分。每道菜會附 note 說明「是否含烹調油鹽」；D 的 AI 會把
+    dishes 整份讀進去，看到 note 就知道數字可能偏低。
+    【待：組員D】確認 total 為 None 代表「未提供」；以及 seasoning_unknown=True 時的處理
     【待：組員D】普林：本模組不提供 purine 欄位，痛風判斷由 D 的關鍵字/AI 處理
     """
     meal = calc_meal(items)
@@ -185,19 +358,25 @@ def build_meal_data(items: list, allow_partial: bool = False) -> dict:
     t = meal["total"]
 
     dishes = []
-    for d in meal["dishes"]:
+    for idx, d in enumerate(meal["dishes"]):
         entry: dict = {"name": d["name"]}
+        if idx < len(items) and isinstance(items[idx], dict) and items[idx].get("display_name"):
+            entry["display_name"] = str(items[idx]["display_name"]).strip()
         if d["grams"] and not d["grams_estimated"]:
             entry["portion"] = f"{round(d['grams'])}g"
+        if d["cooking"]:
+            entry["cooking"] = d["cooking"]
         if d["matched"]:
-            entry["attributes"] = tag_attributes(d["nutrients"])
+            entry["attributes"] = tag_attributes(d["nutrients"], d["cooking"])
             if send_totals:   # 部分查不到時不傳單道鈉，避免 D 自動加總出低估值
                 entry["sodium"] = d["nutrients"]["sodium"]
+            entry["note"] = NOTE_RAW if d["seasoning_unknown"] else NOTE_COOKED.format(c=d["cooking"])
         dishes.append(entry)
 
     def pick(key):
         return t[key] if send_totals else None
 
+    matched = [d for d in meal["dishes"] if d["matched"]]
     return {
         "dishes": dishes,
         "total_calories": pick("calories"),
@@ -209,6 +388,9 @@ def build_meal_data(items: list, allow_partial: bool = False) -> dict:
         "not_found": meal["not_found"],
         "is_partial": partial,
         "has_estimated_portion": any(d["grams_estimated"] for d in meal["dishes"]),
+        "seasoning_unknown": any(d["seasoning_unknown"] for d in matched),   # 有品項看不出烹調法
+        "cooking_adjusted": any(d["cooking"] for d in matched),              # 數值含烹調估計
+        "total_calories_range": meal["calories_range"] if send_totals else None,  # 含烹調的熱量 (最少, 最多)
         "detail": meal,
     }
 
